@@ -28,12 +28,8 @@ _STATUS_COLORS = {
     PolicyStatus.UNVERIFIED: (theme.ATTENTION, theme.ATTENTION_SOFT),
     PolicyStatus.PROHIBITED: (theme.DANGER, theme.DANGER_SOFT),
 }
-_SHOWN = (
-    Capability.OPEN_PAGE,
-    Capability.ALERT,
-    Capability.OBSERVE_PAGE,
-    Capability.READ_AVAILABILITY,
-)
+# 실제 예약처의 남은 자리를 읽는 Adapter는 아직 없어 READ_AVAILABILITY는 내놓지 않는다.
+_SHOWN = (Capability.OPEN_PAGE, Capability.ALERT, Capability.OBSERVE_PAGE)
 
 
 class ProviderCard(Card):
@@ -122,7 +118,7 @@ class SettingsPage(Page):
         column.addWidget(
             label(
                 "공개된 규칙으로 확인한 기능만 켜 두었습니다. 자동 좌석 선택과 자동 결제는 모든 실제 예약처에서 "
-                "금지돼 있고, 켜는 방법도 없습니다.",
+                "금지돼 있고, 켜는 방법도 없습니다. 남은 좌석이나 시간을 읽는 기능은 아직 없습니다.",
                 "muted",
                 wrap=True,
             )
@@ -179,7 +175,7 @@ class SettingsPage(Page):
         card.body.addWidget(
             label(
                 "남기면 다음에도 로그인돼 있지만, 이 PC를 쓰는 다른 사람도 그 계정을 쓸 수 있습니다. "
-                "비밀번호는 어느 경우에도 앱이 저장하지 않습니다.",
+                "끄면 남아 있던 로그인 정보를 지웁니다. 비밀번호는 어느 경우에도 앱이 저장하지 않습니다.",
                 "muted",
                 wrap=True,
             )
