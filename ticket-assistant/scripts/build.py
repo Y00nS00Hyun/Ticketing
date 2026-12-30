@@ -38,6 +38,7 @@ LICENSE_NAMES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "ThirdParty")
 # 패키지에 전문이 빠져 있어 따로 넣는 라이선스. Qt에는 상용 안내만 들어 있고,
 # Python에는 함께 들어가는 OpenSSL, libffi, expat의 것이 없다.
 EXTRA_LICENSES = {"pyside6-essentials": "qt", "shiboken6": "qt", "python": "python"}
+CHECK_TIMEOUT = 300
 
 
 def make_icon(path: Path) -> None:
@@ -141,7 +142,7 @@ def license_files(package: Distribution) -> dict[Path, Path]:
             str(package.locate_file(file))
         )
         for file in package.files or ()
-        if file.name.startswith(LICENSE_NAMES)
+        if any(word in file.name for word in LICENSE_NAMES)
     }
 
 
@@ -165,17 +166,27 @@ def self_check() -> bool:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         report = Path(folder) / "report.txt"
         command = [str(PROGRAM), "--self-check", str(report)]
-        result = subprocess.run(  # noqa: S603 - 방금 만든 실행 파일만 돌린다
-            command, cwd=folder, env=clean_environment(), timeout=300, check=False
-        )
+        try:
+            code = subprocess.run(  # noqa: S603 - 방금 만든 실행 파일만 돌린다
+                command, cwd=folder, env=clean_environment(), timeout=CHECK_TIMEOUT, check=False
+            ).returncode
+            problem = f"종료 코드 {code}" if code else ""
+        except subprocess.TimeoutExpired:
+            problem = f"{CHECK_TIMEOUT}초 안에 끝나지 않아 멈췄습니다."
         text = report.read_text(encoding="utf-8") if report.exists() else "결과 파일이 없습니다."
     print(text.strip())
-    return result.returncode == 0
+    if problem:
+        print(f"\n만든 실행 파일이 자체 점검에 실패했습니다: {problem}")
+    return not problem
 
 
 def main() -> int:
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
+    # 켜져 있는 앱의 exe는 지워지지 않는다. exe부터 지워 보면, 예약을 기다리는 앱이 쓸 파일을
+    # 지우기 전에 멈출 수 있다.
+    remove(PROGRAM)
     remove(BUNDLE)
     WORK.mkdir(exist_ok=True)
     icon = WORK / "app.ico"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import multiprocessing
 import sys
+import traceback
 from pathlib import Path
 
 
@@ -19,8 +20,12 @@ def main() -> int:
     )
     args = parser.parse_args()
     if args.self_check is not None:
-        from ticket_assistant.selfcheck import run_self_check
-
+        try:
+            from ticket_assistant.selfcheck import run_self_check
+        except Exception:
+            # 실행 파일에 빠진 모듈은 여기서 드러난다. 그냥 두면 오류 창을 띄우고 사람을 기다린다.
+            args.self_check.write_text(traceback.format_exc(), encoding="utf-8")
+            return 1
         return run_self_check(args.self_check)
     from ticket_assistant.app import run
 

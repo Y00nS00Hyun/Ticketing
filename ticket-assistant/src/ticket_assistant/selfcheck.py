@@ -9,6 +9,7 @@ import datetime as dt
 import logging
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from collections.abc import Callable
@@ -160,9 +161,14 @@ def run_self_check(report: Path) -> int:
     """점검 결과를 report에 적는다. 모두 통과하면 0, 아니면 1을 돌려준다."""
     prepare_environment()
     feed = LogFeed()
-    logger = logging.getLogger("ticket_assistant")
-    logger.setLevel(logging.INFO)
-    logger.addHandler(feed)
+    logging.getLogger("ticket_assistant").setLevel(logging.INFO)
+    loggers = [logging.getLogger(name) for name in ("ticket_assistant", "asyncio")]
+    for logger in loggers:
+        logger.addHandler(feed)
+    # 신호를 받는 함수나 다른 스레드에서 난 오류는 부른 곳으로 올라오지 않고 이 두 곳으로만 온다.
+    hidden: list[BaseException | None] = []
+    sys.excepthook = lambda _kind, error, _trace: hidden.append(error)
+    threading.excepthook = lambda args: hidden.append(args.exc_value)
     kind = "실행 파일" if getattr(sys, "frozen", False) else "소스"
     with (
         report.open("w", encoding="utf-8") as out,
@@ -175,14 +181,19 @@ def run_self_check(report: Path) -> int:
 
         def attempt(name: str, step: Callable[[], None]) -> bool:
             started = time.perf_counter()
+            errors: list[BaseException | None] = []
             try:
                 step()
             except Exception as error:
-                write(f"실패 {time.perf_counter() - started:5.1f}초  {name}: {error}")
-                write(traceback.format_exc())
-                return False
-            write(f"통과 {time.perf_counter() - started:5.1f}초  {name}")
-            return True
+                errors.append(error)
+            errors += hidden
+            hidden.clear()
+            result = "실패" if errors else "통과"
+            write(f"{result} {time.perf_counter() - started:5.1f}초  {name}")
+            # 같은 오류가 되풀이되면 한 번만 적는다.
+            for text in dict.fromkeys("".join(traceback.format_exception(e)) for e in errors):
+                write(text)
+            return not errors
 
         write(f"Ticket Assistant {__version__} 자체 점검 ({kind})")
         bench = _Bench(Path(folder))
@@ -203,5 +214,6 @@ def run_self_check(report: Path) -> int:
         if log:
             write("\n  ".join(["실행 로그", *log]))
         write("모두 통과했습니다." if passed else "점검에 실패했습니다.")
-    logger.removeHandler(feed)
+    for logger in loggers:
+        logger.removeHandler(feed)
     return 0 if passed else 1
