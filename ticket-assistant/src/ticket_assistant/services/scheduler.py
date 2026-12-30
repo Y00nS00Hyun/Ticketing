@@ -1,4 +1,4 @@
-"""오픈 시각까지 기다리며 카운트다운과 알림을 낸다."""
+"""오픈 시각까지 기다리며 정해 둔 때에 알린다."""
 
 from __future__ import annotations
 
@@ -41,12 +41,10 @@ class OpeningTimer:
         opening: dt.datetime,
         lead_seconds: Iterable[int],
         clock: Clock,
-        on_tick: Callable[[float], None],
         on_alert: Callable[[int], None],
     ) -> None:
         self._opening = opening
         self._clock = clock
-        self._on_tick = on_tick
         self._on_alert = on_alert
         remaining = self.remaining()
         # 시작했을 때 이미 지나간 알림은 내지 않는다.
@@ -59,14 +57,13 @@ class OpeningTimer:
         """until까지 기다린다. interrupt가 먼저 켜지면 False."""
         while True:
             remaining = self.remaining()
-            self._on_tick(remaining)
             self._fire_due_alerts(remaining)
             if interrupt is not None and interrupt.is_set():
                 return False
             left = (until - self._clock.now()).total_seconds()
             if left <= 0:
                 return True
-            # 다음 초가 바뀌는 순간에 맞춰 깨어나 화면의 숫자가 고르게 줄게 한다.
+            # 남은 시간의 초가 바뀌는 순간에 맞춰 깨어나 알림이 늦지 않게 한다.
             to_next_second = remaining - math.floor(remaining) or MAX_NAP_SECONDS
             nap = min(left, to_next_second, MAX_NAP_SECONDS)
             if interrupt is None:

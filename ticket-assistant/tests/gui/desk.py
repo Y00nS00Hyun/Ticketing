@@ -37,12 +37,16 @@ class SteadyTime:
     """인터넷에 묻지 않고 시계가 맞다고 답한다."""
 
     async def measure(self) -> TimeSyncStatus:
-        return TimeSyncStatus(SyncLevel.GOOD, 0.0, 0.01, "시험")
+        return TimeSyncStatus(SyncLevel.GOOD, 0.0)
 
 
 class SilentSounds:
     def __init__(self) -> None:
         self.played: list[AlertKind] = []
+        self.device = True
+
+    def has_output(self) -> bool:
+        return self.device
 
     def play(self, kind: AlertKind) -> bool:
         self.played.append(kind)
@@ -97,6 +101,7 @@ class Desk:
     def tell(self, event: Event, flags: SessionFlags | None = None) -> None:
         """엔진이 보낸 것처럼 사건을 화면에 전한다."""
         self.context.bridge.happened.emit(event, flags)
+        QApplication.processEvents()
 
     def move(self, plan: ReservationPlan, target: State, flags: SessionFlags = OPENED) -> None:
         step = Transition(self.state(plan), target, "시험", self.context.now())

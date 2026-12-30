@@ -29,7 +29,6 @@ from ticket_assistant.core.errors import (
 from ticket_assistant.core.events import (
     AlertKind,
     AlertRaised,
-    CountdownTick,
     EventBus,
     GuidanceChanged,
     ObservationChanged,
@@ -215,8 +214,7 @@ class ReservationSession:
             opening,
             self.plan.notification_preferences.lead_seconds,
             self._clock,
-            on_tick=lambda left: self._bus.publish(CountdownTick(self.plan.id, left)),
-            on_alert=self._alert_before_open,
+            self._alert_before_open,
         )
         self._machine.transition(State.WAITING_FOR_OPEN, "오픈 시각까지 기다립니다.")
         self._guide("오픈 시각까지 기다리는 중입니다.")

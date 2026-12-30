@@ -12,7 +12,6 @@ from ticket_assistant.core.errors import BrowserUnavailableError, NavigationFail
 from ticket_assistant.core.events import (
     AlertKind,
     AlertRaised,
-    CountdownTick,
     EventBus,
     StateChanged,
 )
@@ -134,7 +133,6 @@ async def test_alerts_before_and_at_opening():
         AlertKind.BEFORE_OPEN,  # 10초 전
         AlertKind.OPENED,
     ]
-    assert recorder.of(CountdownTick)
 
 
 async def test_confirming_login_returns_to_waiting():

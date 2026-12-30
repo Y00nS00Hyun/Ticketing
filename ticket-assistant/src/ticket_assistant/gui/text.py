@@ -12,10 +12,6 @@ from ticket_assistant.models import KST, ReservationPlan
 _WEEKDAYS = "월화수목금토일"
 
 
-def day_text(day: dt.date) -> str:
-    return f"{day.year}년 {day.month}월 {day.day}일 ({_WEEKDAYS[day.weekday()]})"
-
-
 def short_day(day: dt.date) -> str:
     return f"{day.month}월 {day.day}일 ({_WEEKDAYS[day.weekday()]})"
 

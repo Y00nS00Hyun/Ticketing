@@ -53,8 +53,6 @@ class TimeSyncStatus:
     level: SyncLevel
     offset_seconds: float | None = None
     """양수면 PC 시계가 표준 시각보다 느리다."""
-    round_trip_seconds: float | None = None
-    server: str = ""
 
     @property
     def message(self) -> str:
@@ -130,5 +128,7 @@ class TimeSyncService:
                 level = (
                     SyncLevel.GOOD if gap < 0.5 else SyncLevel.WARNING if gap < 2 else SyncLevel.BAD
                 )
-                return TimeSyncStatus(level, offset, round_trip, host)
+                status = TimeSyncStatus(level, offset)
+                logger.info("%s (%s, 왕복 %.0fms)", status.message, host, round_trip * 1000)
+                return status
         return TimeSyncStatus(SyncLevel.UNKNOWN)

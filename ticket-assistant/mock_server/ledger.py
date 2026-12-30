@@ -115,12 +115,6 @@ class Ledger:
             self._put(hold)
             return hold
 
-    def release(self, user: str, hold_id: str) -> None:
-        with self._lock:
-            hold = self.holds.get(hold_id)
-            if hold is not None and hold.user == user:
-                self._drop(hold)
-
     def confirm(self, user: str, hold_id: str) -> Order:
         with self._lock:
             if order_id := self._confirmed.get(hold_id):

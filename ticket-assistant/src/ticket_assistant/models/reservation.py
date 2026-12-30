@@ -145,11 +145,6 @@ class ReservationPlan(BaseModel):
         return [*self.preferred_time_slots, *self.alternative_time_slots]
 
     @property
-    def ranked_dates(self) -> list[dt.date]:
-        first = [self.reservation_date] if self.reservation_date else []
-        return [*first, *self.alternative_dates]
-
-    @property
     def title(self) -> str:
         return f"{self.branch} · {self.product_name}" if self.branch else self.product_name
 

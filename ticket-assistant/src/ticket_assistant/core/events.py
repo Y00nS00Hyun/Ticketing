@@ -24,12 +24,6 @@ class StateChanged(Event):
     transition: Transition
 
 
-@dataclass(frozen=True, slots=True)
-class CountdownTick(Event):
-    plan_id: str
-    remaining_seconds: float
-
-
 class AlertKind(StrEnum):
     BEFORE_OPEN = "before_open"
     OPENED = "opened"
