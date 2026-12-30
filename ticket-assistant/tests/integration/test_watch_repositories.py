@@ -135,8 +135,17 @@ def test_problem_alerts_do_not_collide(database, events):
     with database.connect() as db:
         events.add_rows(db, [row(alert="a"), row(alert="b")])
         assert len(events.pending(db, "a", ChannelId.APP)) == 1
-        events.skip_problems(db, NOON)
-        assert events.pending(db, "a", ChannelId.APP) == []
+        assert events.unsent(db) == []
+
+
+def test_alerts_left_too_long_are_dropped_when_the_app_starts(database, events):
+    started, coming = slot("11:59", day=NOON.date()), slot("12:01", day=NOON.date())
+    with database.connect() as db:
+        events.add_rows(db, [row(alert="problem"), row(started), row(coming)])
+        events.tidy(db, NOON)
+        assert [left.slot for left in events.unsent(db)] == [coming]
+        assert events.pending(db, "problem", ChannelId.APP) == []
+        assert db.execute("SELECT count(*) FROM notification_history").fetchone() == (3,)
 
 
 def test_finished_rows_are_not_changed_again(database, events):

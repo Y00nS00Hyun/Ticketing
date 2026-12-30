@@ -9,7 +9,7 @@ from enum import StrEnum
 from typing import Any
 
 from ticket_assistant.core.state_machine import State, Transition
-from ticket_assistant.models import HistoryEntry, SlotAvailability
+from ticket_assistant.models import AlertMessage, ChannelId, HistoryEntry, SlotAvailability
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +77,21 @@ class SessionFinished(Event):
     entry: HistoryEntry
     replaced: bool = False
     """멈추자마자 다시 시작해서 같은 예약의 새 세션이 이미 돌고 있으면 True."""
+
+
+@dataclass(frozen=True, slots=True)
+class WatchChanged(Event):
+    """감시 작업이나 그 회차의 상태가 바뀌었다. 화면은 다시 읽는다."""
+
+    task_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class LocalAlert(Event):
+    """이 PC에서 보여 주거나 소리 낼 알림. 화면은 해낸 결과를 돌려준다."""
+
+    channel: ChannelId
+    message: AlertMessage
 
 
 @dataclass(frozen=True, slots=True)
