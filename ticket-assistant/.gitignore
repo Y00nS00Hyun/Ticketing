@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# 로컬 데이터: 예약 일정, 브라우저 프로필, 로그
+*.db
+*.db-wal
+*.db-shm
+*.log
+browser-profile/

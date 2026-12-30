@@ -1,0 +1,216 @@
+"""메인 창: 화면 전환, 알림 줄, 긴급 중단, 이어서 기다리기, 닫기."""
+
+import datetime as dt
+
+import pytest
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QKeySequence, QShortcut, QWheelEvent
+from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
+
+from tests.gui.desk import GENERIC, OPENED, Desk, buttons, click, rows
+from tests.support import make_plan
+from ticket_assistant.config.settings import AppSettings
+from ticket_assistant.core.events import AlertKind, AlertRaised
+from ticket_assistant.core.state_machine import State
+from ticket_assistant.gui.main_window import STOP_SHORTCUT
+
+
+def test_every_page_opens_from_the_list(desk):
+    for index, (title, page) in enumerate(desk.window.pages.values()):
+        desk.window.nav.setCurrentRow(index)
+        assert desk.window.nav.item(index).text() == title
+        assert page.isVisible()
+
+
+def test_nothing_is_cut_off_in_the_smallest_window(desk, qapp):
+    """1920x1080 화면을 150%로 쓰면 창이 이만큼 작아진다."""
+    desk.plan(product_name="아주 긴 이름의 겨울 오케스트라 갈라 콘서트 둘째 날 저녁 공연")
+    desk.window.resize(desk.window.minimumSize())
+    for name, (_, page) in desk.window.pages.items():
+        desk.window.go_to(name)
+        qapp.processEvents()
+        window_part = page.content.parentWidget()
+        assert page.content.minimumSizeHint().width() <= window_part.width(), name
+        for widget in page.findChildren(QPushButton):
+            if widget.isVisible():
+                assert widget.width() >= widget.sizeHint().width(), (name, widget.text())
+                assert widget.height() >= widget.sizeHint().height(), (name, widget.text())
+
+
+def test_scrolling_past_a_field_does_not_change_it(desk, qapp):
+    """설정 화면을 휠로 내리다가 지나가는 칸의 값이 바뀌면 안 된다."""
+    desk.window.go_to("settings")
+    box = desk.window.settings_page.browser
+    box.clearFocus()
+    before = box.currentIndex()
+
+    def turn_wheel():
+        middle = QPointF(box.rect().center())
+        event = QWheelEvent(
+            middle,
+            QPointF(box.mapToGlobal(box.rect().center())),
+            QPoint(),
+            QPoint(0, -120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        QApplication.sendEvent(box, event)
+
+    turn_wheel()
+    assert box.currentIndex() == before
+    desk.window.activateWindow()
+    box.setFocus()
+    if box.hasFocus():
+        turn_wheel()
+        assert box.currentIndex() != before
+    assert all(
+        b.focusPolicy() is Qt.FocusPolicy.StrongFocus
+        for b in desk.window.settings_page.findChildren(QComboBox)
+    )
+
+
+def test_alert_reaches_the_notice_sound_and_list(desk):
+    plan = desk.plan()
+    desk.move(plan, State.INITIALIZING)
+    alert = AlertRaised(plan.id, AlertKind.ACTION, "좌석을 골라 주세요", "직접 선택해 주세요.")
+    desk.tell(alert, OPENED)
+    assert desk.window.notice.isVisible()
+    assert "좌석을 골라 주세요" in desk.window.notice.text
+    assert desk.sounds.played == [AlertKind.ACTION]
+    assert "직접 선택해 주세요." in desk.window.dashboard.alerts.item(0).text()
+
+
+def test_quiet_alert_makes_no_sound(desk):
+    plan = desk.plan()
+    alert = AlertRaised(plan.id, AlertKind.OPENED, "열렸습니다", "", desktop=False, sound=False)
+    desk.tell(alert)
+    assert desk.window.notice.isVisible()
+    assert desk.sounds.played == []
+
+
+def test_old_notice_goes_away_when_the_plan_moves_on(desk):
+    first, second = desk.plan(), desk.plan()
+    for plan in (first, second):
+        desk.move(plan, State.INITIALIZING)
+    desk.tell(AlertRaised(first.id, AlertKind.ACTION, "로그인해 주세요", ""), OPENED)
+    desk.move(second, State.WAITING_FOR_OPEN)
+    assert desk.window.notice.isVisible(), "다른 예약이 움직였다고 알림이 사라졌다"
+    desk.move(first, State.WAITING_FOR_OPEN)
+    assert not desk.window.notice.isVisible()
+
+
+def test_emergency_stop_stops_everything(desk, qtbot):
+    plans = [desk.plan(), desk.plan(hours=8)]
+    for plan in plans:
+        desk.context.start(plan)
+    qtbot.waitUntil(lambda: len(desk.context.active_plans) == 2)
+    desk.window.stop_button.click()
+    qtbot.waitUntil(lambda: all(desk.state(p) is State.STOPPED for p in plans))
+    qtbot.waitUntil(lambda: "2건을 멈췄습니다" in desk.window.notice.text)
+    assert desk.context.active_plans == []
+    assert not any(plan.armed for plan in desk.repository.plans())
+
+
+def test_emergency_shortcut_works_even_with_a_dialog_open(desk):
+    shortcut = next(
+        s for s in desk.window.findChildren(QShortcut) if s.key() == QKeySequence(STOP_SHORTCUT)
+    )
+    assert shortcut.context() is Qt.ShortcutContext.ApplicationShortcut
+
+
+def test_emergency_stop_with_nothing_running_says_so(desk, qtbot):
+    desk.window.emergency_stop()
+    qtbot.waitUntil(lambda: "진행 중인 예약이 없습니다" in desk.window.notice.text)
+
+
+def test_waiting_plans_continue_after_a_restart(tmp_path, qtbot):
+    first = Desk(tmp_path)
+    waiting, late, idle = first.plan(), first.plan(hours=-2), first.plan()
+    practice = first.plan(provider="mock_ticket", reservation_url="http://127.0.0.1:9/")
+    for plan in (waiting, late, practice):
+        first.repository.save_plan(plan.model_copy(update={"armed": True}))
+    assert first.close()
+
+    second = Desk(tmp_path)
+    try:
+        second.window.resume_waiting()
+        qtbot.waitUntil(lambda: second.state(waiting) is State.WAITING_FOR_OPEN)
+        assert "1건을 이어서" in second.window.notice.text
+        assert second.state(idle) is State.IDLE
+        # 오픈이 오래 지난 예약은 열지 않고, 서버가 사라진 연습 예약은 지운다.
+        assert second.state(late) is State.IDLE
+        assert not second.context.plan(late.id).armed
+        assert second.context.plan(practice.id) is None
+    finally:
+        assert second.close()
+
+
+def test_resuming_can_be_switched_off(tmp_path):
+    desk = Desk(tmp_path, AppSettings(resume_armed_plans=False))
+    try:
+        plan = desk.plan(armed=True)
+        desk.window.resume_waiting()
+        assert desk.state(plan) is State.IDLE
+        assert not desk.context.plan(plan.id).armed
+    finally:
+        assert desk.close()
+
+
+@pytest.mark.parametrize(
+    ("answer", "visible", "still_running"),
+    [("cancel", True, True), ("tray", False, True), ("quit", False, False)],
+)
+def test_closing_while_waiting_asks_first(desk, qtbot, monkeypatch, answer, visible, still_running):
+    plan = desk.plan()
+    desk.context.start(plan)
+    qtbot.waitUntil(lambda: desk.state(plan) is State.WAITING_FOR_OPEN)
+    asked = []
+    monkeypatch.setattr(desk.window, "_ask_closing", lambda count: asked.append(count) or answer)
+    desk.window.close()
+    assert asked == [1]
+    assert desk.window.isVisible() is visible
+    assert desk.window._clock_timer.isActive() is still_running
+    if answer == "quit":
+        assert desk.engine.stop()
+        assert desk.repository.plan(plan.id).armed, "다음에 이어서 기다릴 수 있어야 한다"
+
+
+def test_closing_without_plans_does_not_ask(desk, monkeypatch):
+    monkeypatch.setattr(desk.window, "_ask_closing", lambda _: pytest.fail("묻지 않아야 한다"))
+    desk.window.close()
+    assert not desk.window.isVisible()
+
+
+def test_time_check_is_shown(desk, qtbot):
+    desk.window.check_time()
+    qtbot.waitUntil(lambda: "맞습니다" in desk.window._sync.text())
+    assert desk.window.settings_page.time_note.text() == desk.window._sync.text()
+
+
+def test_refused_request_is_explained(desk, qtbot):
+    plan = make_plan(**(GENERIC | {"provider": "ticketlink"}))
+    desk.context.save_plan(plan)
+    desk.context.start(plan)
+    qtbot.waitUntil(lambda: desk.state(plan) is State.FAILED)
+    assert "공식 주소가 아닙니다" in desk.context.live(plan.id).message
+
+
+def test_saving_from_the_editor_can_start_at_once(desk, qtbot, monkeypatch):
+    from ticket_assistant.gui.pages.plan_editor import PlanEditor
+
+    def fill_and_accept(editor):
+        editor.provider.setCurrentIndex(editor.provider.findData("generic"))
+        editor.product.setText("새 예약")
+        editor.url.setText("https://example.com/new")
+        editor._save(start=True)
+        return True
+
+    monkeypatch.setattr(PlanEditor, "exec", fill_and_accept)
+    click(desk.window.dashboard, "예약 추가")
+    qtbot.waitUntil(lambda: len(desk.context.active_plans) == 1)
+    assert desk.window.dashboard.isVisible()
+    assert "새 예약" in [row[1] for row in rows(desk.window.dashboard.upcoming)]
+    assert "이 예약 중단" in buttons(desk.window.dashboard.board)
+    assert desk.repository.plans()[0].opening_datetime - desk.context.now() > dt.timedelta(0)

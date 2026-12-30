@@ -1,0 +1,78 @@
+[project]
+name = "ticket-assistant"
+version = "0.1.0"
+description = "공연·방탈출·식당·시설 예약을 돕는 데스크톱 예약 보조 앱"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy==2.6.0",
+    "opencv-python-headless==5.1.0.95",
+    "playwright==1.66.1",
+    "pydantic==2.14.4",
+    "pyside6-essentials==6.12.1",
+]
+
+[project.scripts]
+ticket-assistant = "ticket_assistant.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+dev-mode-dirs = ["src", "."]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ticket_assistant", "mock_server"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "."]
+extend-exclude = ["build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC", "PT", "C4", "PIE", "RET", "S"]
+ignore = [
+    "RUF001", # 한글 문장 속 전각·유사 문자
+    "RUF002",
+    "RUF003",
+    "ASYNC109", # timeout 인수를 받는 함수는 안에서 asyncio.wait_for를 쓴다
+]
+pycodestyle.max-line-length = 120 # 한글은 두 칸으로 계산된다
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S310", "S311"]
+"mock_server/**" = ["S311"] # 모의 데이터용 난수이며 보안 용도가 아니다
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+extraPaths = ["src", "."]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+# 멈춘 시험은 어디서 멈췄는지 남기고 끝낸다.
+faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true
+filterwarnings = [
+    # Playwright가 Windows에서 드라이버 프로세스의 파이프를 닫지 않고 끝내서 나는 경고다.
+    "ignore:Exception ignored in.*(_ProactorBasePipeTransport|BaseSubprocessTransport):pytest.PytestUnraisableExceptionWarning",
+]
+markers = [
+    "e2e: 실제 Chromium과 로컬 모의 서버를 쓰는 시험",
+    "gui: PySide6 창을 띄우는 시험(offscreen)",
+]
+
+[dependency-groups]
+dev = [
+    "pyinstaller==6.22.3",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-qt==4.5.0",
+    "ruff==0.17.8",
+]

@@ -1,0 +1,146 @@
+"""브라우저와 예약 세션을 돌리는 별도 스레드.
+
+GUI 스레드는 이 클래스의 함수로만 엔진에 일을 맡긴다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import webbrowser
+from collections.abc import Callable, Coroutine
+from concurrent.futures import Future
+from typing import Any
+
+from ticket_assistant.adapters.registry import ProviderRegistry, default_registry
+from ticket_assistant.browser.manager import BrowserManager, BrowserOptions, install_chromium
+from ticket_assistant.config.paths import AppPaths
+from ticket_assistant.config.settings import AppSettings
+from ticket_assistant.core.errors import BrowserUnavailableError
+from ticket_assistant.core.events import EventBus
+from ticket_assistant.core.orchestrator import Orchestrator
+from ticket_assistant.services.clock import SystemClock, TimeSyncService, TimeSyncStatus
+from ticket_assistant.services.repository import Repository
+
+logger = logging.getLogger(__name__)
+
+
+class Engine:
+    def __init__(
+        self,
+        paths: AppPaths,
+        repository: Repository,
+        settings: AppSettings,
+        *,
+        registry: ProviderRegistry | None = None,
+        headless: bool = False,
+        time_sync: TimeSyncService | None = None,
+        open_external: Callable[[str], bool] = webbrowser.open,
+        session_overrides: dict | None = None,
+    ) -> None:
+        self.bus = EventBus()
+        self.clock = SystemClock()
+        self.registry = registry or default_registry()
+        self._paths = paths
+        self._repository = repository
+        self._settings = settings
+        self._headless = headless
+        self._time_sync = time_sync or TimeSyncService()
+        self._open_external = open_external
+        self._overrides = session_overrides
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="engine", daemon=True)
+        self.browser: BrowserManager
+        self.orchestrator: Orchestrator
+
+    def _browser_options(self, settings: AppSettings) -> BrowserOptions:
+        keep = settings.keep_login and not self._headless
+        return BrowserOptions(
+            kind=settings.browser,
+            headless=self._headless,
+            profile_dir=self._paths.browser_profile if keep else None,
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+        self._ready.wait()
+
+    def _run(self) -> None:
+        asyncio.run(self._main())
+
+    async def _main(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._stop = asyncio.Event()
+        self.browser = BrowserManager(self._browser_options(self._settings), self.bus)
+        self.orchestrator = Orchestrator(
+            self.registry,
+            self._repository,
+            self.browser,
+            self.clock,
+            self.bus,
+            self._settings,
+            self._open_external,
+            self._overrides,
+        )
+        self._ready.set()
+        await self._stop.wait()
+        await self.orchestrator.shutdown()
+
+    def submit[T](self, coroutine: Coroutine[Any, Any, T]) -> Future[T]:
+        assert self._loop is not None  # noqa: S101
+        return asyncio.run_coroutine_threadsafe(coroutine, self._loop)
+
+    def call[T](self, function: Callable[..., T], *args: Any) -> Future[T]:
+        """엔진 스레드에서 일반 함수를 실행한다."""
+
+        async def run() -> T:
+            return function(*args)
+
+        return self.submit(run())
+
+    def apply_settings(self, settings: AppSettings) -> None:
+        self._settings = settings
+
+        def apply() -> None:
+            self.browser.configure(self._browser_options(settings))
+            self.orchestrator.update_settings(settings)
+            if not settings.use_time_correction:
+                self.clock.offset_seconds = 0.0
+
+        self.call(apply)
+
+    async def check_time(self) -> TimeSyncStatus:
+        status = await self._time_sync.measure()
+        correct = self._settings.use_time_correction and status.offset_seconds is not None
+        self.clock.offset_seconds = (status.offset_seconds or 0.0) if correct else 0.0
+        return status
+
+    async def restart_browser(self) -> None:
+        """설정을 바꾼 뒤 브라우저를 새로 연다. 진행 중인 예약이 있으면 하지 않는다."""
+        await self.close_browser()
+        await self.browser.ensure_started()
+
+    async def close_browser(self) -> None:
+        if self.orchestrator.active_plan_ids:
+            raise BrowserUnavailableError("진행 중인 예약이 있습니다. 먼저 예약을 중단해 주세요.")
+        await self.browser.stop()
+
+    async def install_browser(self) -> None:
+        """앱 전용 브라우저를 내려받는다. 몇 분 걸릴 수 있다."""
+        installed, message = await asyncio.to_thread(install_chromium)
+        if not installed:
+            logger.error("브라우저 설치 실패: %s", message)
+            raise BrowserUnavailableError(f"브라우저를 설치하지 못했습니다. {message}")
+
+    def stop(self, timeout: float = 15.0) -> bool:
+        """세션과 브라우저를 정리하고 스레드를 끝낸다."""
+        if self._loop is None or not self._thread.is_alive():
+            return True
+        self._loop.call_soon_threadsafe(self._stop.set)
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            logger.error("엔진 스레드가 제때 끝나지 않았습니다.")
+            return False
+        return True

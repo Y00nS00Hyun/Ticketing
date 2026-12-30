@@ -1,0 +1,371 @@
+"""여러 화면에서 쓰는 작은 부품."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPen
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QAbstractSpinBox,
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QListWidget,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ticket_assistant.core.state_machine import State
+from ticket_assistant.gui import theme
+
+BADGE_COLORS = {
+    State.IDLE: (theme.MUTED, "#E8ECEA"),
+    State.INITIALIZING: (theme.PRIMARY_DARK, theme.PRIMARY_SOFT),
+    State.WAITING_FOR_OPEN: (theme.PRIMARY_DARK, theme.PRIMARY_SOFT),
+    State.QUEUE_WAITING: (theme.PRIMARY_DARK, theme.PRIMARY_SOFT),
+    State.LOGIN_REQUIRED: (theme.ATTENTION, theme.ATTENTION_SOFT),
+    State.AUTH_REQUIRED: (theme.ATTENTION, theme.ATTENTION_SOFT),
+    State.SEAT_MAP_READY: (theme.ATTENTION, theme.ATTENTION_SOFT),
+    State.USER_SELECTION: (theme.ATTENTION, theme.ATTENTION_SOFT),
+    State.USER_CONFIRMATION: (theme.ATTENTION, theme.ATTENTION_SOFT),
+    State.COMPLETED: (theme.SURFACE, theme.PRIMARY),
+    State.FAILED: (theme.DANGER, theme.DANGER_SOFT),
+    State.STOPPED: (theme.MUTED, "#E8ECEA"),
+}
+
+
+def label(text: str = "", role: str = "", *, wrap: bool = False) -> QLabel:
+    widget = QLabel(text)
+    if role:
+        widget.setProperty("role", role)
+    if wrap:
+        widget.setWordWrap(True)
+        # 여러 줄이 되어도 옆 부품에 밀려 잘리지 않게 한다.
+        widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+    return widget
+
+
+def set_role(widget: QWidget, role: str) -> None:
+    """스타일시트가 바뀐 역할을 다시 읽게 한다."""
+    if widget.property("role") != role:
+        widget.setProperty("role", role)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+
+def button(
+    text: str, on_click: Callable[[], object] | None = None, kind: str = "", tip: str = ""
+) -> QPushButton:
+    widget = QPushButton(text)
+    widget.setCursor(Qt.CursorShape.PointingHandCursor)
+    if kind:
+        widget.setProperty("kind", kind)
+    if tip:
+        widget.setToolTip(tip)
+    if on_click is not None:
+        # clicked가 넘기는 checked 값은 쓰지 않는다.
+        widget.clicked.connect(lambda _=False: on_click())
+    return widget
+
+
+def icon_button(icon: str, name: str, on_click: Callable[[], object]) -> QPushButton:
+    """글 대신 그림을 쓰는 단추. 이름은 도움말과 화면 읽기 프로그램에 쓰인다."""
+    widget = button("", on_click, "quiet", name)
+    widget.setIcon(QIcon(theme.pixmap(icon, theme.INK, 14)))
+    widget.setAccessibleName(name)
+    return widget
+
+
+def row(*items: QWidget | int | None, spacing: int = 8) -> QHBoxLayout:
+    """가로로 놓는다. None은 늘어나는 빈칸, 숫자는 고정 간격이다. 여러 줄 글은 남는 폭을 쓴다."""
+    layout = QHBoxLayout()
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(spacing)
+    for item in items:
+        if item is None:
+            layout.addStretch(1)
+        elif isinstance(item, int):
+            layout.addSpacing(item)
+        else:
+            wraps = isinstance(item, QLabel) and item.wordWrap()
+            layout.addWidget(item, 1 if wraps else 0)
+    return layout
+
+
+class Card(QFrame):
+    """제목이 있는 흰 상자."""
+
+    def __init__(self, title: str = "", *actions: QWidget) -> None:
+        super().__init__()
+        self.setProperty("role", "card")
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(16, 14, 16, 16)
+        self.body.setSpacing(10)
+        if title or actions:
+            self.body.addLayout(row(label(title, "section"), None, *actions))
+
+
+class Page(QWidget):
+    """제목 줄과 내용이 있는 화면 하나. 창이 작으면 내용을 누르지 않고 스크롤한다."""
+
+    def __init__(self, title: str, hint: str = "", *actions: QWidget) -> None:
+        super().__init__()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(24, 18, 0, 0)
+        outer.setSpacing(14)
+        head = QVBoxLayout()
+        head.setContentsMargins(0, 0, 24, 0)
+        head.setSpacing(2)
+        head.addLayout(row(label(title, "title"), None, *actions))
+        if hint:
+            head.addWidget(label(hint, "muted", wrap=True))
+        outer.addLayout(head)
+        self.content = QWidget()
+        self.layout_ = QVBoxLayout(self.content)
+        self.layout_.setContentsMargins(0, 0, 24, 20)
+        self.layout_.setSpacing(14)
+        outer.addWidget(scrollable(self.content), 1)
+
+
+class _WheelGuard(QObject):
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Wheel and not watched.hasFocus():
+            event.ignore()
+            return True
+        return False
+
+
+def guard_wheel(root: QWidget) -> None:
+    """화면을 스크롤하다가 지나가는 입력칸의 값이 바뀌지 않게 한다. 누른 칸만 휠로 바뀐다."""
+    guard = _WheelGuard(root)
+    for kind in (QComboBox, QAbstractSpinBox, QSlider):
+        for child in root.findChildren(kind):
+            child.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            child.installEventFilter(guard)
+
+
+def scrollable(content: QWidget) -> QScrollArea:
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setWidget(content)
+    return area
+
+
+class Badge(QLabel):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def show_text(self, text: str, color: str, background: str) -> None:
+        self.setText(text)
+        self.setStyleSheet(
+            f"color: {color}; background: {background}; border-radius: 9px;"
+            "padding: 2px 10px; font-size: 12px; font-weight: 700;"
+        )
+
+    def show_state(self, state: State) -> None:
+        self.show_text(state.label, *BADGE_COLORS[state])
+
+
+class ElidedLabel(QLabel):
+    """좁으면 끝을 줄임표로 바꾸고, 마우스를 올리면 전체를 보여 준다."""
+
+    def __init__(self, text: str = "", role: str = "") -> None:
+        super().__init__()
+        self._full = ""
+        self.setMinimumWidth(40)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        if role:
+            self.setProperty("role", role)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:
+        self._full = text
+        self._elide()
+
+    def text(self) -> str:
+        return self._full
+
+    def _elide(self) -> None:
+        shown = QFontMetrics(self.font()).elidedText(
+            self._full, Qt.TextElideMode.ElideRight, max(40, self.width())
+        )
+        super().setText(shown)
+        self.setToolTip(self._full if shown != self._full else "")
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide()
+
+
+class StageTrack(QWidget):
+    """예약 단계를 한 줄로 보여 준다. 지나온 단계는 채우고 현재 단계는 강조한다."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._steps: Sequence[str] = ()
+        self._current = -1
+        self._passed: frozenset[int] = frozenset()
+        self._ended = ""
+        self.setMinimumHeight(46)
+
+    def show_steps(
+        self, steps: Sequence[str], current: int, passed: frozenset[int], ended: str = ""
+    ) -> None:
+        """ended는 실패나 중단으로 끝났을 때의 색."""
+        self._steps, self._current, self._passed, self._ended = steps, current, passed, ended
+        self.setAccessibleName(
+            f"진행 단계 {steps[current]}" if 0 <= current < len(steps) else "시작 전"
+        )
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(560, 46)
+
+    def paintEvent(self, _) -> None:
+        count = len(self._steps)
+        if not count:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        width = self.width() / count
+        y = 11.0
+        centers = [QPointF(width * (i + 0.5), y) for i in range(count)]
+        painter.setPen(QPen(QColor(theme.BOARD_LINE), 2))
+        painter.drawLine(centers[0], centers[-1])
+        font = painter.font()
+        font.setPixelSize(12)
+        for index, center in enumerate(centers):
+            now = index == self._current
+            accent = QColor(self._ended or theme.BOARD_ACCENT)
+            if now:
+                painter.setPen(QPen(accent, 2))
+                painter.setBrush(accent)
+                radius = 7.0
+            elif index in self._passed:
+                painter.setPen(QPen(QColor(theme.BOARD_MUTED), 2))
+                painter.setBrush(QColor(theme.BOARD_MUTED))
+                radius = 4.5
+            else:
+                painter.setPen(QPen(QColor(theme.BOARD_LINE), 2))
+                painter.setBrush(QColor(theme.BOARD))
+                radius = 4.5
+            painter.drawEllipse(center, radius, radius)
+            font.setBold(now)
+            painter.setFont(font)
+            painter.setPen(QColor(theme.BOARD_INK if now else theme.BOARD_MUTED))
+            area = QRectF(width * index, 24, width, 20)
+            painter.drawText(area, Qt.AlignmentFlag.AlignHCenter, self._steps[index])
+
+
+class _EmptyText:
+    """줄이 하나도 없으면 까닭이나 할 일을 대신 보여 준다."""
+
+    empty_text = ""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.empty_text and not self.model().rowCount():
+            painter = QPainter(self.viewport())
+            painter.setPen(QColor(theme.MUTED))
+            area = self.viewport().rect().adjusted(16, 12, -16, -12)
+            flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+            painter.drawText(area, flags, self.empty_text)
+
+
+class ListBox(_EmptyText, QListWidget):
+    def __init__(self, name: str, empty: str) -> None:
+        super().__init__()
+        self.empty_text = empty
+        self.setAccessibleName(name)
+        self.setWordWrap(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # 폭이 바뀌면 줄바꿈도 다시 계산한다.
+        self.setResizeMode(QListWidget.ResizeMode.Adjust)
+
+
+class Table(_EmptyText, QTableWidget):
+    """읽기 전용 표. 한 줄씩 고른다."""
+
+    def __init__(self, name: str, headers: Sequence[str], stretch: int, empty: str = "") -> None:
+        super().__init__(0, len(headers))
+        self.empty_text = empty
+        self.setAccessibleName(name)
+        self.setHorizontalHeaderLabels(list(headers))
+        self.verticalHeader().hide()
+        self.verticalHeader().setDefaultSectionSize(36)
+        self.setShowGrid(False)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        header = self.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setHighlightSections(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
+
+    def fill(self, rows: Sequence[Sequence[str]], keys: Sequence[str] | None = None) -> None:
+        """표를 새로 채운다. keys를 주면 고르고 있던 줄을 유지한다."""
+        chosen = self.chosen_key()
+        self.blockSignals(True)
+        self.setRowCount(len(rows))
+        for r, values in enumerate(rows):
+            for c, value in enumerate(values):
+                self.setItem(r, c, QTableWidgetItem(value))
+            if keys is not None:
+                self.item(r, 0).setData(Qt.ItemDataRole.UserRole, keys[r])
+        self.clearSelection()
+        if keys is not None and chosen in keys:
+            self.selectRow(keys.index(chosen))
+        self.blockSignals(False)
+        self.itemSelectionChanged.emit()
+
+    def chosen_key(self) -> str:
+        rows = self.selectionModel().selectedRows() if self.selectionModel() else []
+        item = self.item(rows[0].row(), 0) if rows else None
+        return (item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+
+    def choose(self, key: str) -> None:
+        for r in range(self.rowCount()):
+            if self.item(r, 0).data(Qt.ItemDataRole.UserRole) == key:
+                self.selectRow(r)
+                return
+
+    def viewportEvent(self, event) -> bool:
+        """칸이 좁아 잘린 글은 마우스를 올리면 모두 보여 준다."""
+        if event.type() != QEvent.Type.ToolTip:
+            return super().viewportEvent(event)
+        item = self.itemAt(event.pos())
+        if item is not None and (
+            self.fontMetrics().horizontalAdvance(item.text()) > self.columnWidth(item.column()) - 22
+        ):
+            QToolTip.showText(event.globalPos(), item.text(), self)
+        else:
+            QToolTip.hideText()
+        return True
+
+
+def confirm(parent: QWidget, title: str, text: str, yes: str, *, danger: bool = False) -> bool:
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setText(text)
+    accept = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
+    accept.setProperty("kind", "danger" if danger else "primary")
+    cancel = box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel if danger else accept)
+    box.exec()
+    return box.clickedButton() is accept

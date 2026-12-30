@@ -1,0 +1,378 @@
+"""앱이 관리하는 브라우저. 실행, 탭과 팝업 추적, 비정상 종료 복구를 맡는다.
+
+페이지를 여는 것 말고는 페이지를 조작하지 않는다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Coroutine
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Dialog,
+    Page,
+    Playwright,
+    Response,
+    async_playwright,
+)
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+from ticket_assistant.config.settings import BrowserKind
+from ticket_assistant.core.errors import BrowserUnavailableError, NavigationFailedError
+from ticket_assistant.core.events import BrowserStatusChanged, EventBus, TabInfo
+from ticket_assistant.core.redaction import redact_url
+
+logger = logging.getLogger(__name__)
+
+NAVIGATION_TIMEOUT_MS = 30_000
+CLOSE_TIMEOUT = 5.0
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserOptions:
+    kind: BrowserKind = BrowserKind.CHROMIUM
+    headless: bool = False
+    profile_dir: Path | None = None
+    """지정하면 로그인 쿠키가 이 폴더에 남는다."""
+
+    def __post_init__(self) -> None:
+        # 창 없는 모드는 쿠키를 암호화하지 않고 저장하는 것을 확인했다.
+        if self.headless and self.profile_dir is not None:
+            raise ValueError("창 없는 모드에서는 로그인 정보를 저장할 수 없습니다.")
+
+
+@dataclass(frozen=True, slots=True)
+class NavigationResult:
+    status: int | None
+    retry_after: float | None = None
+
+
+@dataclass
+class SessionTabs:
+    """예약 하나가 쓰는 탭들. 마지막에 열린 팝업이 현재 화면이다."""
+
+    plan_id: str
+    pages: list[Page] = field(default_factory=list)
+
+    @property
+    def main(self) -> Page | None:
+        return next((page for page in self.pages if not page.is_closed()), None)
+
+    @property
+    def active(self) -> Page | None:
+        return next((page for page in reversed(self.pages) if not page.is_closed()), None)
+
+
+def _keep_open(_: Dialog) -> None:
+    """사이트의 확인창을 사용자가 직접 누르게 둔다.
+
+    리스너가 하나도 없으면 Playwright가 모든 확인창을 자동으로 '취소'한다.
+    """
+
+
+def _retry_after(response: Response) -> float | None:
+    value = response.headers.get("retry-after", "")
+    return float(value) if value.isdigit() else None
+
+
+class BrowserManager:
+    """모든 메서드는 엔진 스레드의 asyncio 루프에서 불러야 한다."""
+
+    def __init__(self, options: BrowserOptions, bus: EventBus) -> None:
+        self._options = options
+        self._bus = bus
+        self._playwright: Playwright | None = None
+        self._browser: Browser | None = None
+        self._context: BrowserContext | None = None
+        self._sessions: dict[str, SessionTabs] = {}
+        self._lock = asyncio.Lock()
+        self._stopping = False
+        self._closed = False
+        self._lost_callbacks: list[Callable[[], None]] = []
+        self._status_task: asyncio.Task[None] | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._context is not None
+
+    @property
+    def context(self) -> BrowserContext | None:
+        return self._context
+
+    def configure(self, options: BrowserOptions) -> None:
+        """다음에 브라우저를 실행할 때부터 적용된다."""
+        self._options = options
+
+    def on_lost(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """브라우저가 예기치 않게 닫혔을 때 부를 함수를 등록한다."""
+        self._lost_callbacks.append(callback)
+        return lambda: self._lost_callbacks.remove(callback)
+
+    async def _one_at_a_time[T](self, work: Callable[[], Coroutine[Any, Any, T]]) -> T:
+        """켜고 끄는 일을 한 번에 하나씩, 시작했으면 끝까지 한다.
+
+        켜는 중에 예약이 중단돼도 마저 켜야 주인 없는 브라우저나 드라이버가 남지 않는다.
+        """
+
+        async def run() -> T:
+            async with self._lock:
+                return await work()
+
+        return await asyncio.shield(asyncio.ensure_future(run()))
+
+    async def ensure_started(self) -> BrowserContext:
+        return await self._one_at_a_time(self._ensure_context)
+
+    async def _ensure_context(self) -> BrowserContext:
+        if self._context is None:
+            self._context = await self._launch()
+            logger.info("브라우저를 실행했습니다: %s", self._options.kind.label)
+            self._refresh_status()
+        return self._context
+
+    async def _ensure_driver(self) -> Playwright:
+        if self._closed:
+            raise BrowserUnavailableError("앱을 종료하는 중입니다.")
+        if self._playwright is None:
+            self._playwright = await async_playwright().start()
+        return self._playwright
+
+    async def _launch(self) -> BrowserContext:
+        chromium = (await self._ensure_driver()).chromium
+        channel = None if self._options.kind is BrowserKind.CHROMIUM else self._options.kind.value
+        launch = {
+            "headless": self._options.headless,
+            "channel": channel,
+            "args": [] if self._options.headless else ["--start-maximized"],
+        }
+        view = {} if self._options.headless else {"no_viewport": True}
+        try:
+            if self._options.profile_dir is not None:
+                self._options.profile_dir.mkdir(parents=True, exist_ok=True)
+                context = await chromium.launch_persistent_context(
+                    self._options.profile_dir, **launch, **view
+                )
+                context.on("close", lambda _: self._handle_lost(context))
+            else:
+                self._browser = await chromium.launch(**launch)
+                context = await self._browser.new_context(**view)
+                self._browser.on("disconnected", lambda _: self._handle_lost(context))
+        except PlaywrightError as error:
+            self._browser = None
+            raise BrowserUnavailableError(self._launch_problem(error)) from error
+        context.on("dialog", _keep_open)
+        context.on("page", self._track_unassigned)
+        return context
+
+    def _launch_problem(self, error: PlaywrightError) -> str:
+        text = str(error)
+        if "Executable doesn't exist" in text or "is not found at" in text:
+            return (
+                f"{self._options.kind.label} 브라우저가 설치돼 있지 않습니다. "
+                "설정 화면에서 브라우저를 설치하거나 다른 브라우저를 골라 주세요."
+            )
+        if self._options.profile_dir is not None and "existing browser session" in text:
+            return "앱 전용 브라우저가 이미 열려 있습니다. 그 창을 닫고 다시 시도해 주세요."
+        logger.error("브라우저 실행 오류: %s", text)
+        return "브라우저를 실행하지 못했습니다. 실행 로그에서 자세한 내용을 볼 수 있습니다."
+
+    def _handle_lost(self, context: BrowserContext) -> None:
+        if context is not self._context:
+            return
+        self._context = None
+        self._browser = None
+        for tabs in self._sessions.values():
+            tabs.pages.clear()
+        if self._stopping:
+            return
+        logger.warning("브라우저 연결이 끊겼습니다.")
+        self._bus.publish(BrowserStatusChanged(False, "브라우저가 닫혔습니다."))
+        for callback in tuple(self._lost_callbacks):
+            callback()
+
+    # 탭 -------------------------------------------------------------------
+
+    def tabs(self, plan_id: str) -> SessionTabs:
+        return self._sessions.setdefault(plan_id, SessionTabs(plan_id))
+
+    async def prepare(self, plan_id: str) -> Page:
+        """브라우저를 켜고 예약이 쓸 탭을 마련한다. 이미 있으면 그대로 쓴다."""
+        # 탭을 만드는 순간에 브라우저를 닫으면 드라이버가 둘 다 응답하지 않는다.
+        return await self._one_at_a_time(partial(self._ensure_page, plan_id))
+
+    async def _ensure_page(self, plan_id: str) -> Page:
+        context = await self._ensure_context()
+        tabs = self.tabs(plan_id)
+        page = tabs.main
+        if page is None:
+            try:
+                page = await context.new_page()
+            except PlaywrightError as error:
+                raise BrowserUnavailableError("브라우저에서 새 탭을 열지 못했습니다.") from error
+            self._track(page, tabs)
+        return page
+
+    async def open(
+        self, plan_id: str, url: str, timeout_ms: float = NAVIGATION_TIMEOUT_MS
+    ) -> NavigationResult:
+        """예약의 기본 탭에서 주소를 한 번 연다."""
+        page = await self.prepare(plan_id)
+        context = self._context
+        try:
+            await page.bring_to_front()
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        except PlaywrightTimeout as error:
+            raise NavigationFailedError("응답이 늦어 페이지를 열지 못했습니다.") from error
+        except PlaywrightError as error:
+            if self._context is not context:
+                raise BrowserUnavailableError(
+                    "페이지를 여는 중에 브라우저가 닫혔습니다."
+                ) from error
+            logger.warning("페이지 열기 실패: %s", error)
+            raise NavigationFailedError("네트워크 문제로 페이지를 열지 못했습니다.") from error
+        if response is None:
+            return NavigationResult(None)
+        return NavigationResult(response.status, _retry_after(response))
+
+    async def show(self, plan_id: str) -> bool:
+        """예약이 쓰는 창을 앞으로 가져온다."""
+        page = self.tabs(plan_id).active
+        if page is None:
+            return False
+        await page.bring_to_front()
+        return True
+
+    def _track(self, page: Page, tabs: SessionTabs) -> None:
+        if page in tabs.pages:
+            return
+        tabs.pages.append(page)
+        page.on("popup", lambda popup: self._track(popup, tabs))
+        page.on("crash", lambda _: self._handle_crash(page, tabs))
+        page.on("close", lambda _: self._refresh_status())
+        page.on("domcontentloaded", lambda _: self._refresh_status())
+        self._refresh_status()
+
+    def _handle_crash(self, page: Page, tabs: SessionTabs) -> None:
+        """멈춘 탭은 다시 쓸 수 없으므로 목록에서 뺀다. '페이지 다시 열기'가 새 탭을 만든다."""
+        logger.warning("탭이 비정상 종료됐습니다: %s", redact_url(page.url))
+        if page in tabs.pages:
+            tabs.pages.remove(page)
+        self._refresh_status()
+
+    def _track_unassigned(self, page: Page) -> None:
+        """사용자가 직접 연 탭도 상태 화면에 보이도록 갱신만 한다."""
+        page.on("close", lambda _: self._refresh_status())
+        page.on("domcontentloaded", lambda _: self._refresh_status())
+
+    # 상태 -----------------------------------------------------------------
+
+    def _refresh_status(self) -> None:
+        if self._status_task is None or self._status_task.done():
+            self._status_task = asyncio.ensure_future(self._publish_status())
+
+    async def _publish_status(self) -> None:
+        await asyncio.sleep(0.05)
+        context = self._context
+        if context is None:
+            return
+        owners = {page: tabs for tabs in self._sessions.values() for page in tabs.pages}
+        infos = []
+        for page in context.pages:
+            tabs = owners.get(page)
+            try:
+                title = await asyncio.wait_for(page.title(), 1)
+            except (PlaywrightError, TimeoutError):
+                title = ""
+            infos.append(
+                TabInfo(
+                    plan_id=tabs.plan_id if tabs else "",
+                    title=title,
+                    url=redact_url(page.url),
+                    popup=tabs is not None and page is not tabs.main,
+                    active=tabs is not None and page is tabs.active,
+                )
+            )
+        if context is self._context:
+            self._bus.publish(BrowserStatusChanged(True, "실행 중", tuple(infos)))
+
+    async def close_session(self, plan_id: str) -> None:
+        tabs = self._sessions.pop(plan_id, None)
+        for page in tabs.pages if tabs else ():
+            if not page.is_closed():
+                await page.close()
+
+    async def stop(self) -> None:
+        """브라우저를 닫는다. 나중에 다시 켤 수 있다."""
+        await self._one_at_a_time(self._shut)
+        self._bus.publish(BrowserStatusChanged(False, "실행하지 않음"))
+
+    async def close(self) -> None:
+        """앱을 끝낼 때 한 번 부른다. 이 뒤로는 다시 켜지 않는다."""
+        self._closed = True
+        await self.stop()
+
+    async def _shut(self) -> None:
+        self._stopping = True
+        if self._status_task:
+            self._status_task.cancel()
+        try:
+            async with asyncio.timeout(CLOSE_TIMEOUT):
+                # 로그인을 남기는 프로필은 컨텍스트가 곧 브라우저다. 그 밖에는 브라우저를 바로 닫는다.
+                # 방금 탭을 만든 컨텍스트를 따로 닫으면 Chromium이 몇 초씩 멈출 때가 있다.
+                if target := self._browser or self._context:
+                    await target.close()
+        except (PlaywrightError, TimeoutError) as error:
+            logger.warning("브라우저가 바로 닫히지 않아 강제로 끝냅니다: %r", error)
+        try:
+            # 드라이버가 끝나면 남아 있던 브라우저도 함께 끝난다.
+            if self._playwright is not None:
+                await self._playwright.stop()
+        except PlaywrightError as error:
+            logger.warning("브라우저 드라이버 종료 중 오류: %s", error)
+        finally:
+            self._context = self._browser = self._playwright = None
+            self._sessions.clear()
+            self._stopping = False
+
+    # 설치 -----------------------------------------------------------------
+
+    async def is_installed(self) -> bool:
+        if self._options.kind is not BrowserKind.CHROMIUM:
+            return True
+        playwright = await self._one_at_a_time(self._ensure_driver)
+        return await asyncio.to_thread(Path(playwright.chromium.executable_path).exists)
+
+
+def install_chromium() -> tuple[bool, str]:
+    """앱 전용 Chromium을 내려받는다. 시간이 걸리므로 별도 스레드에서 부른다."""
+    # 버전을 고정한 Playwright의 내부 함수다. 실행 파일에는 `python -m playwright`가 없다.
+    from playwright._impl._driver import compute_driver_executable, get_driver_env
+
+    node, cli = compute_driver_executable()
+    env = {**get_driver_env()}
+    if browsers := os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        env["PLAYWRIGHT_BROWSERS_PATH"] = browsers
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    result = subprocess.run(  # noqa: S603 - Playwright 패키지에 든 실행 파일과 고정 인수만 쓴다
+        [node, cli, "install", "chromium"],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=flags,
+        check=False,
+    )
+    lines = (result.stderr or result.stdout).strip().splitlines()
+    return result.returncode == 0, lines[-1] if lines else ""
