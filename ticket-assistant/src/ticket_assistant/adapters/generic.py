@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from ticket_assistant.adapters.base import (
+    BLOCKED_STATUSES,
     PageAssessment,
     PageKind,
     PageSnapshot,
@@ -34,8 +35,6 @@ _QUEUE_POSITION = re.compile(r"대기\s*(?:순서|순번|번호)[^\d]{0,20}([\d,
 _COMPLETED = re.compile(r"(?:예매|예약|결제)(?:가|이)?\s*(?:정상적으로\s*)?(?:완료|확정)되었습니다")
 _SOLD_OUT = re.compile(r"(?:전\s*석\s*)?매진되었습니다|전\s*석\s*매진|예약이\s*마감")
 _CHECKOUT = re.compile(r"결제\s*(?:수단|방법|방식)")
-
-BLOCKED_STATUSES = frozenset({403, 429, 451})
 
 
 def open_and_alert() -> tuple[CapabilityDeclaration, ...]:

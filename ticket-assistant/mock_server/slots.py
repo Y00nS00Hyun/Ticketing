@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from mock_server.flow import ReservationApp
 from mock_server.ledger import Ledger, LedgerError, Resource
 from mock_server.pages import POLL_OPEN, esc, page, script
-from mock_server.web import Request, Response, redirect
+from mock_server.web import Request, Response, as_json, redirect
 
 BASE_DATE = dt.date(2027, 1, 27)
 DAYS = 3
@@ -45,6 +45,13 @@ class SlotApp(ReservationApp):
             ("GET", "/my"): self.my_page,
             ("POST", "/change"): self.change,
         }
+        self._to_cancel = self._sell_out()
+        self._cancelled = 0
+
+    @property
+    def dates(self) -> list[dt.date]:
+        first = self.scenario.first_date or BASE_DATE
+        return [first + dt.timedelta(days=n) for n in range(DAYS)]
 
     @staticmethod
     def key(product: str, date: dt.date | str, time: str) -> str:
@@ -59,7 +66,7 @@ class SlotApp(ReservationApp):
                 group=f"{p.id}|{date}",
             )
             for p in self.products
-            for date in (BASE_DATE + dt.timedelta(days=n) for n in range(DAYS))
+            for date in self.dates
             for time in p.times
         ]
         return Ledger.of(resources, self.clock, self.scenario.hold_ttl)
@@ -74,6 +81,42 @@ class SlotApp(ReservationApp):
         people = f" · {count}명" if self.counts_people else ""
         return f"{product.place} {product.name} · {date} {time}{people}"
 
+    def _sell_out(self) -> dict[str, list[str]]:
+        """정해 둔 시각부터의 회차를 매진시킨다. (테마와 날짜 → 앞으로 취소될 회차)
+
+        한 사람은 같은 날 같은 테마를 하나만 예약할 수 있어 회차마다 다른 이름으로 예약한다.
+        """
+        start = self.scenario.sold_out_from
+        sold: dict[str, list[str]] = {}
+        for resource in self.ledger.snapshot() if start else ():
+            if dt.time.fromisoformat(resource.key.split("|")[2]) >= start:
+                self.sell(resource.key)
+                sold.setdefault(resource.group, []).append(resource.key)
+        return sold
+
+    def sell(self, key: str) -> None:
+        """다른 사용자가 회차 하나를 예약한다."""
+        rival = f"rival-{key}"
+        hold = self.ledger.hold(rival, {key: self.ledger.resources[key].remaining})
+        self.ledger.confirm(rival, hold.id)
+
+    def handle(self, request: Request) -> Response:
+        self._run_cancellations()
+        return super().handle(request)
+
+    def _run_cancellations(self) -> None:
+        """지난 시간만큼 취소표를 낸다."""
+        every = self.scenario.cancel_every
+        if not every:
+            return
+        with self.lock:
+            due = int((self.clock.now() - self.started_at) / every)
+            while self._cancelled < due and any(self._to_cancel.values()):
+                self._cancelled += 1
+                for keys in self._to_cancel.values():
+                    if keys:
+                        self.ledger.cancel_someone(keys.pop())
+
     def reschedule(self, key: str, new_time: str) -> str:
         """운영자가 회차 시각을 바꾼다."""
         product_id, date, _ = key.split("|")
@@ -87,10 +130,10 @@ class SlotApp(ReservationApp):
     def _choice(self, values: Mapping[str, str]) -> tuple[Product, str, int]:
         product = self.product(values.get("product", ""))
         date = values.get("date", "")
-        dates = {str(BASE_DATE + dt.timedelta(days=n)) for n in range(DAYS)}
+        dates = [str(day) for day in self.dates]
         party = values.get("party", "")
         size = int(party) if party.isdigit() else product.min_party
-        return product, date if date in dates else str(BASE_DATE), size
+        return product, date if date in dates else dates[0], size
 
     def _slots(self, product: Product, date: str) -> list[tuple[str, Resource]]:
         prefix = f"{product.id}|{date}|"
@@ -116,8 +159,7 @@ class SlotApp(ReservationApp):
             for p in self.products
         )
         dates = "".join(
-            f"<option {'selected' if str(day) == date else ''}>{day}</option>"
-            for day in (BASE_DATE + dt.timedelta(days=n) for n in range(DAYS))
+            f"<option {'selected' if str(day) == date else ''}>{day}</option>" for day in self.dates
         )
         slots = "".join(
             self._slot_button(time, resource, party)
@@ -135,15 +177,19 @@ class SlotApp(ReservationApp):
 <div class="slots">{slots}</div></form><p><a href="/my" {self.mark("my-link")}>내 예약</a></p>"""
         return Response(page(self.title, body, mark=self.mark("page-slots")))
 
-    def _slot_button(self, time: str, resource: Resource, party: int) -> str:
+    def _status(self, resource: Resource) -> tuple[str, str]:
+        """(상태, 화면에 적을 글)"""
         left = resource.remaining
         if left <= 0:
-            status, note = "SOLD_OUT", "매진"
-        elif self.counts_people:
-            limited = left <= resource.capacity // 4
-            status, note = ("LIMITED" if limited else "AVAILABLE"), f"{left}명 가능"
-        else:
-            status, note = "AVAILABLE", "예약 가능"
+            return "SOLD_OUT", "매진"
+        if not self.counts_people:
+            return "AVAILABLE", "예약 가능"
+        limited = left <= resource.capacity // 4
+        return ("LIMITED" if limited else "AVAILABLE"), f"{left}명 가능"
+
+    def _slot_button(self, time: str, resource: Resource, party: int) -> str:
+        left = resource.remaining
+        status, note = self._status(resource)
         needed = party if self.counts_people else 1
         disabled = "disabled" if left < needed else ""
         return (
@@ -210,6 +256,8 @@ class SlotApp(ReservationApp):
 
 
 class EscapeRoomApp(SlotApp):
+    """방탈출 사이트. 다른 프로그램이 회차를 조회할 수 있는 주소도 연다. 로그인은 필요 없다."""
+
     title = "모의 방탈출 예약"
     products = (
         Product(
@@ -233,6 +281,31 @@ class EscapeRoomApp(SlotApp):
             5,
         ),
     )
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.routes[("GET", "/api/products")] = self.products_api
+        for product in self.products:
+            for date in self.dates:
+                self.routes[("GET", f"/api/slots/{product.id}/{date}")] = self.slots_api
+
+    def products_api(self, _: Request) -> Response:
+        return as_json(
+            {"products": [{"id": p.id, "branch": p.place, "name": p.name} for p in self.products]}
+        )
+
+    def slots_api(self, request: Request) -> Response:
+        *_, product_id, date = request.path.split("/")
+        slots = [
+            {
+                "time": time,
+                "status": self._status(resource)[0] if self.is_open else "NOT_OPEN",
+                "remaining": resource.remaining,
+                "price": resource.price,
+            }
+            for time, resource in self._slots(self.product(product_id), date)
+        ]
+        return as_json({"slots": slots})
 
 
 class BookingApp(SlotApp):

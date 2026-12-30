@@ -5,16 +5,20 @@ from __future__ import annotations
 import datetime as dt
 import re
 from collections.abc import Mapping
-from urllib.parse import urljoin
+from typing import Any
+from urllib.parse import quote, urlencode, urljoin
 
 from ticket_assistant.adapters.base import (
+    BLOCKED_STATUSES,
+    AvailabilitySource,
     PageAssessment,
     PageKind,
     PageSnapshot,
     Probe,
     ProviderAdapter,
 )
-from ticket_assistant.adapters.generic import BLOCKED_STATUSES, open_and_alert
+from ticket_assistant.adapters.generic import open_and_alert
+from ticket_assistant.core.errors import AccessRestrictedError, AvailabilityReadError
 from ticket_assistant.core.policy import (
     Capability,
     CapabilityDeclaration,
@@ -26,6 +30,9 @@ from ticket_assistant.models import (
     ReservationPlan,
     ReservationType,
     SlotAvailability,
+    SlotQuery,
+    SlotReading,
+    WatchProduct,
 )
 
 _LOCAL = "이 PC 안의 모의 서버입니다."
@@ -149,10 +156,62 @@ class MockTicketAdapter(_MockAdapter):
     reservation_types = (ReservationType.SEAT_BASED,)
 
 
+class MockEscapeSource(AvailabilitySource):
+    """모의 방탈출 사이트가 다른 프로그램에 열어 둔 주소로 회차를 읽는다."""
+
+    min_interval = dt.timedelta(seconds=1)
+    request_gap = dt.timedelta(0)
+
+    def __init__(self, site_url: str) -> None:
+        self._site = site_url.rstrip("/")
+
+    def products(self) -> tuple[WatchProduct, ...]:
+        try:
+            return tuple(WatchProduct(**item) for item in self._read("/api/products")["products"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise AvailabilityReadError("지점과 테마를 알아보지 못했습니다.") from error
+
+    def read(self, query: SlotQuery) -> SlotReading:
+        data = self._read(f"/api/slots/{quote(query.product, safe='')}/{query.date}")
+        try:
+            return SlotReading(tuple(self._slot(item) for item in data["slots"]))
+        except (KeyError, TypeError, ValueError) as error:
+            raise AvailabilityReadError("회차 목록을 알아보지 못했습니다.") from error
+
+    def booking_url(self, query: SlotQuery) -> str:
+        return f"{self._site}/?{urlencode({'product': query.product, 'date': query.date})}"
+
+    def _read(self, path: str) -> Any:
+        response = self._fetch(self._site + path)
+        page = response.body.decode("utf-8", "replace")
+        if any(f'"{name}"' in page for name in ("page-login", "page-queue", "page-auth")):
+            raise AccessRestrictedError("로그인이나 대기열, 보안문자를 거치라고 답했습니다.")
+        try:
+            return response.json()
+        except ValueError as error:
+            raise AvailabilityReadError("응답을 알아보지 못했습니다.") from error
+
+    @staticmethod
+    def _slot(item: Mapping[str, Any]) -> SlotAvailability:
+        try:
+            status = AvailabilityStatus(item["status"])
+        except ValueError:
+            status = AvailabilityStatus.UNKNOWN
+        return SlotAvailability(
+            time=dt.time.fromisoformat(item["time"]),
+            status=status,
+            remaining=item.get("remaining"),
+            price=item.get("price"),
+        )
+
+
 class MockEscapeAdapter(_MockAdapter):
     id = "mock_escape"
     display_name = "모의 방탈출 예약"
     reservation_types = (ReservationType.TIME_SLOT_BASED,)
+
+    def availability_source(self, site_url: str) -> AvailabilitySource | None:
+        return MockEscapeSource(site_url) if self.accepts_url(site_url) else None
 
 
 class MockBookingAdapter(_MockAdapter):

@@ -13,6 +13,8 @@ from enum import StrEnum
 from typing import ClassVar
 from urllib.parse import urlsplit
 
+from ticket_assistant.core.errors import AccessRestrictedError, AvailabilityReadError
+from ticket_assistant.core.http_client import HttpError, HttpResponse, get
 from ticket_assistant.core.policy import Capability, PolicyStatus, ProviderPolicy, is_loopback_url
 from ticket_assistant.models import (
     OpeningRule,
@@ -23,6 +25,9 @@ from ticket_assistant.models import (
     SlotReading,
     WatchProduct,
 )
+
+BLOCKED_STATUSES = frozenset({403, 429, 451})
+"""사이트가 접근을 막았다고 답한 것. 다시 시도하지 않는다."""
 
 
 class PageKind(StrEnum):
@@ -128,6 +133,23 @@ class AvailabilitySource(ABC):
     @abstractmethod
     def booking_url(self, query: SlotQuery) -> str:
         """사용자가 열 예약 페이지."""
+
+    def _fetch(self, url: str) -> HttpResponse:
+        """주소 하나를 읽는다. 접근을 막은 것과 그 밖의 실패를 구별해 오류로 바꾼다."""
+        try:
+            response = get(url)
+        except HttpError as error:
+            raise AvailabilityReadError(str(error)) from error
+        if response.status == 200:
+            return response
+        wait = response.retry_after
+        if 300 <= response.status < 400:
+            # 로그인이나 대기열로 보내는 경우가 많고, 따라가지 않으므로 어디인지 알 수 없다.
+            raise AccessRestrictedError("다른 주소로 이동하라고 답했습니다.", wait)
+        text = f"HTTP {response.status} 응답을 받았습니다."
+        if response.status == 401 or response.status in BLOCKED_STATUSES:
+            raise AccessRestrictedError(text, wait)
+        raise AvailabilityReadError(text, wait)
 
 
 class ProviderAdapter(ABC):

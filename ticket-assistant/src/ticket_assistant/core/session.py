@@ -14,8 +14,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
-from ticket_assistant.adapters.base import PageAssessment, PageKind, ProviderAdapter
-from ticket_assistant.adapters.generic import BLOCKED_STATUSES
+from ticket_assistant.adapters.base import (
+    BLOCKED_STATUSES,
+    PageAssessment,
+    PageKind,
+    ProviderAdapter,
+)
 from ticket_assistant.browser.manager import BrowserManager
 from ticket_assistant.browser.observer import PageObserver
 from ticket_assistant.core.errors import (

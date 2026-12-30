@@ -19,6 +19,16 @@ from urllib.parse import parse_qsl, urlsplit
 from mock_server.clock import RealClock, ServerClock
 from mock_server.scenario import FaultPlan, Scenario
 
+_FAULT_RESPONSES = {
+    "error500": (500, ""),
+    "error503": (503, ""),
+    "blocked403": (403, ""),
+    "limited429": (429, ""),
+    "blocked451": (451, ""),
+    "moved302": (302, ""),
+    "login_page": (200, '<main data-testid="page-login"><h1>로그인</h1></main>'),
+    "garbled": (200, "<h1>점검 중입니다</h1>"),
+}
 IDENTITY_PATH = "/__mock__/identity"
 IDENTITY_NAME = "ticket-assistant-mock"
 SESSION_COOKIE = "mock_session"
@@ -204,15 +214,13 @@ class MockServer:
                 if delay:
                     time.sleep(delay)
                 if fault is not None and fault.kind != "delay":
-                    status = {
-                        "error500": 500,
-                        "error503": 503,
-                        "blocked403": 403,
-                        "limited429": 429,
-                    }[fault.kind]
-                    response = Response(
-                        f"<title>HTTP {status}</title><h1>HTTP {status}</h1>", status
-                    )
+                    status, body = _FAULT_RESPONSES[fault.kind]
+                    body = body or f"<title>HTTP {status}</title><h1>HTTP {status}</h1>"
+                    response = Response(body, status)
+                    if status == 302:
+                        response.headers["Location"] = "/login"
+                    if fault.retry_after:
+                        response.headers["Retry-After"] = fault.retry_after
                     server.access_log.append(AccessRecord(method, parts.path, status))
                     return self._send(response)
                 cookies = SimpleCookie(self.headers.get("Cookie", ""))
