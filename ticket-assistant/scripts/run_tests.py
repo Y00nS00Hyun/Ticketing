@@ -1,0 +1,150 @@
+"""시험을 묶음으로 나눠 동시에 돌린다.
+
+python scripts/run_tests.py             전체
+python scripts/run_tests.py unit gui    고른 폴더만
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
+# 오래 걸리는 폴더부터. 이 폴더들은 파일마다 따로 돌린다.
+SPLIT = ("e2e", "gui")
+# 걸린 시간을 재는 시험이라, 다른 시험과 함께 돌면 결과가 흔들린다. 마지막에 혼자 돌린다.
+ALONE = ("gui/test_responsiveness.py",)
+TIMEOUT = 600.0
+
+_COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|warnings?)")
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    files: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class Result:
+    job: Job
+    passed: bool
+    seconds: float
+    output: str
+
+    @property
+    def counts(self) -> Counter[str]:
+        """pytest가 마지막 줄에 적은 개수. 예: {"passed": 12, "failed": 1}"""
+        lines = self.output.strip().splitlines()
+        found = _COUNT.findall(lines[-1]) if lines else []
+        return Counter({word: int(number) for number, word in found})
+
+
+def show(counts: Counter[str]) -> str:
+    return ", ".join(f"{number} {word}" for word, number in counts.items())
+
+
+def find_folders() -> list[str]:
+    names = sorted({path.parent.name for path in TESTS.glob("*/test_*.py")})
+    return sorted(names, key=lambda name: SPLIT.index(name) if name in SPLIT else len(SPLIT))
+
+
+def plan(folders: list[str]) -> tuple[list[Job], list[Job]]:
+    """(함께 돌릴 묶음, 혼자 돌릴 묶음). 새 시험 파일이 빠지지 않도록 폴더를 직접 읽는다."""
+    together, alone = [], []
+    for folder in folders:
+        found = sorted((TESTS / folder).glob("test_*.py"))
+        files = {f"{folder}/{path.name}": path for path in found}
+        alone += [Job(name, (files.pop(name),)) for name in ALONE if name in files]
+        if folder in SPLIT:
+            together += [Job(name, (path,)) for name, path in files.items()]
+        elif files:
+            together.append(Job(folder, tuple(files.values())))
+    return together, alone
+
+
+def run(job: Job, workspace: Path) -> Result:
+    folder = workspace / re.sub(r"\W", "-", job.name)
+    log = workspace / f"{folder.name}.txt"
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    command += [f"--basetemp={folder}", *map(str, job.files)]
+    started = time.perf_counter()
+    # 출력을 파이프로 받으면, 멈춘 시험을 끝낸 뒤에도 남은 브라우저가 파이프를 잡고 있을 수 있다.
+    with log.open("wb") as output:
+        process = subprocess.Popen(  # noqa: S603 - 이 파이썬으로 이 저장소의 시험만 돌린다
+            command,
+            cwd=ROOT,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            env=os.environ | {"PYTHONIOENCODING": "utf-8"},
+        )
+        try:
+            code = process.wait(TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            code = process.wait()
+    seconds = time.perf_counter() - started
+    text = log.read_text(encoding="utf-8", errors="replace").strip()
+    if seconds >= TIMEOUT:
+        text += f"\n{TIMEOUT:.0f}초 안에 끝나지 않아 멈췄습니다."
+    return Result(job, code == 0, seconds, text)
+
+
+def main() -> int:
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")
+    folders = find_folders()
+    parser = argparse.ArgumentParser(description="시험을 묶음으로 나눠 동시에 돌린다")
+    parser.add_argument("folders", nargs="*", metavar="폴더", help=", ".join(folders))
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=max(1, (os.cpu_count() or 2) - 1),
+        help="동시에 돌릴 묶음 수 (기본: 코어 수 - 1)",
+    )
+    args = parser.parse_args()
+    if unknown := set(args.folders) - set(folders):
+        parser.error(f"없는 폴더입니다: {', '.join(sorted(unknown))}")
+
+    results: list[Result] = []
+
+    def finish(result: Result) -> None:
+        results.append(result)
+        mark = "통과" if result.passed else "실패"
+        print(
+            f"{mark} {result.seconds:6.1f}초  {result.job.name}  {show(result.counts)}", flush=True
+        )
+
+    together, alone = plan([name for name in folders if not args.folders or name in args.folders])
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="tests-", ignore_cleanup_errors=True) as name:
+        workspace = Path(name)
+        with ThreadPoolExecutor(args.jobs) as pool:
+            for work in as_completed([pool.submit(run, job, workspace) for job in together]):
+                finish(work.result())
+        for job in alone:
+            finish(run(job, workspace))
+
+    failed = [result for result in results if not result.passed]
+    for result in failed:
+        print(f"\n===== {result.job.name}\n{result.output}")
+    total = sum((result.counts for result in results), Counter())
+    print(f"\n묶음 {len(results)}개 가운데 {len(failed)}개 실패. {show(total)}")
+    print(f"걸린 시간 {time.perf_counter() - started:.0f}초")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
