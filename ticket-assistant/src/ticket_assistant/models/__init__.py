@@ -1,4 +1,5 @@
 from ticket_assistant.models.availability import (
+    CLOSED_STATUSES,
     AlertContent,
     AlertMessage,
     AlertSlot,
@@ -39,6 +40,7 @@ from ticket_assistant.models.watch_task import (
 )
 
 __all__ = [
+    "CLOSED_STATUSES",
     "KST",
     "LONGEST_INTERVAL",
     "AlertContent",
