@@ -31,13 +31,19 @@ PROGRAM = BUNDLE / f"{NAME}.exe"
 
 # 자동으로 예매하는 시험용 코드는 배포하지 않는다.
 FORBIDDEN = ("mock_server.autopilot", "tests")
-# 앱이 쓰지 않는데 딸려 오는 것: 패키지 설치 도구, OpenCV의 동영상 읽기, Qt의 소프트웨어 3D
+# 앱이 쓰지 않는데 딸려 오는 것: 패키지 설치 도구, OpenCV의 동영상 읽기, Qt의 소프트웨어 3D,
+# Playwright의 녹화기와 기록 보기 화면(안에 든 React 등의 고지도 빠져 있다)
 UNUSED_MODULES = ("setuptools",)
-UNUSED_FILES = ("opencv_videoio_ffmpeg*.dll", "opengl32sw.dll")
+UNUSED_FILES = (
+    "opencv_videoio_ffmpeg*.dll",
+    "opengl32sw.dll",
+    "playwright/driver/package/lib/vite",
+)
 LICENSE_NAMES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "ThirdParty")
-# 패키지에 전문이 빠져 있어 따로 넣는 라이선스. Qt에는 상용 안내만 들어 있고,
-# Python에는 함께 들어가는 OpenSSL, libffi, expat의 것이 없다.
-EXTRA_LICENSES = {"pyside6-essentials": "qt", "shiboken6": "qt", "python": "python"}
+# 패키지에 빠진 전문은 여기에 패키지 이름으로 폴더를 만들어 둔다. Qt의 것은 두 패키지가 함께 쓴다.
+EXTRA_LICENSES = ROOT / "docs" / "licenses"
+SHARED_LICENSES = {"qt": ("pyside6-essentials", "shiboken6")}
+NOTICE = "NOTICE.txt"
 CHECK_TIMEOUT = 300
 
 
@@ -100,7 +106,7 @@ def build(icon: Path) -> None:
     env = clean_environment() | {"PYINSTALLER_CONFIG_DIR": str(WORK / "cache")}
     subprocess.run(command, cwd=ROOT, env=env, check=True)  # noqa: S603 - 고정된 명령만 쓴다
     for pattern in UNUSED_FILES:
-        for file in BUNDLE.rglob(pattern):
+        for file in list(BUNDLE.rglob(pattern)):
             remove(file)
 
 
@@ -147,19 +153,22 @@ def license_files(package: Distribution) -> dict[Path, Path]:
 
 
 def copy_licenses(packages: dict[str, Distribution], folder: Path) -> None:
-    """함께 배포하는 라이브러리의 라이선스 전문을 한곳에 모은다."""
+    """함께 배포하는 라이브러리의 라이선스 전문을 모으고, 앱과 함께 가야 하는 안내를 넣는다."""
     found = {name: license_files(package) for name, package in packages.items()}
     found["python"] = {Path("LICENSE.txt"): Path(sys.base_prefix) / "LICENSE.txt"}
-    for name, extra in EXTRA_LICENSES.items():
-        texts = (ROOT / "docs" / "licenses" / extra).iterdir()
-        found[name] |= {Path(text.name): text for text in texts}
+    for extra in (path for path in EXTRA_LICENSES.iterdir() if path.is_dir()):
+        for name in SHARED_LICENSES.get(extra.name, (extra.name,)):
+            if name not in found:
+                raise SystemExit(f"{extra}: 실행 파일에 들어가는 패키지의 이름이 아닙니다.")
+            found[name] |= {Path(text.name): text for text in extra.iterdir()}
     for name, files in found.items():
         if not files:
             raise SystemExit(f"{name}의 라이선스 파일을 찾지 못했습니다.")
         for place, source in files.items():
-            target = folder / name / place
+            target = folder / "licenses" / name / place
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
+    shutil.copyfile(EXTRA_LICENSES / NOTICE, folder / NOTICE)
 
 
 def self_check() -> bool:
@@ -195,7 +204,7 @@ def main() -> int:
     print("실행 파일을 만드는 중입니다. 몇 분 걸립니다.", flush=True)
     build(icon)
     verify_contents(packages)
-    copy_licenses(packages, BUNDLE / "licenses")
+    copy_licenses(packages, BUNDLE)
     size = sum(file.stat().st_size for file in BUNDLE.rglob("*") if file.is_file())
     print(f"{PROGRAM} (폴더 전체 {size / 1_000_000:.0f}MB)\n", flush=True)
     return 0 if self_check() else 1
