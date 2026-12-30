@@ -17,6 +17,7 @@ class Capability(StrEnum):
     ALERT = "alert"
     OBSERVE_PAGE = "observe_page"
     READ_AVAILABILITY = "read_availability"
+    WATCH_AVAILABILITY = "watch_availability"
     LOCAL_AUTOMATION = "local_automation"
 
     @property
@@ -26,8 +27,13 @@ class Capability(StrEnum):
             Capability.ALERT: "일정 알림",
             Capability.OBSERVE_PAGE: "화면 상태 읽기",
             Capability.READ_AVAILABILITY: "예약 가능 여부 읽기",
+            Capability.WATCH_AVAILABILITY: "취소표 감시",
             Capability.LOCAL_AUTOMATION: "자동 선택·결제 (모의 서버 시험용)",
         }[self]
+
+
+NEEDS_PERMISSION = frozenset({Capability.WATCH_AVAILABILITY})
+"""사람 없이 예약처에 되풀이해 묻는 기능. 허용된다는 근거가 없으면 사용자가 동의해도 켤 수 없다."""
 
 
 class PolicyStatus(StrEnum):
@@ -68,10 +74,14 @@ class ProviderPolicy:
         return declaration.status if declaration else PolicyStatus.PROHIBITED
 
     def can_toggle(self, capability: Capability) -> bool:
+        if capability in NEEDS_PERMISSION:
+            return self.status(capability) is PolicyStatus.ALLOWED
         return self.status(capability) is not PolicyStatus.PROHIBITED
 
     def is_enabled(self, capability: Capability, overrides: Mapping[str, bool]) -> bool:
         """사용자 설정을 반영한 최종 판정. 금지된 기능은 설정으로 켤 수 없다."""
+        if not self.can_toggle(capability):
+            return False
         match self.status(capability):
             case PolicyStatus.ALLOWED:
                 return overrides.get(capability, True)

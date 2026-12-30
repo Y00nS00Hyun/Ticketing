@@ -7,22 +7,10 @@ import datetime as dt
 
 from PySide6.QtCore import QDate, QTime
 
-from ticket_assistant.models import KST, ReservationPlan
+from ticket_assistant.core.wording import clock_text, moment_text, short_day
+from ticket_assistant.models import ReservationPlan
 
-_WEEKDAYS = "월화수목금토일"
-
-
-def short_day(day: dt.date) -> str:
-    return f"{day.month}월 {day.day}일 ({_WEEKDAYS[day.weekday()]})"
-
-
-def clock_text(time: dt.time) -> str:
-    return f"{time:%H:%M:%S}" if time.second else f"{time:%H:%M}"
-
-
-def moment_text(moment: dt.datetime) -> str:
-    local = moment.astimezone(KST)
-    return f"{short_day(local.date())} {clock_text(local.time())}"
+__all__ = ["clock_text", "moment_text", "short_day"]
 
 
 def won_text(amount: int | None) -> str:

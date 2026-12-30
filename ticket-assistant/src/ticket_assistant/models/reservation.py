@@ -42,6 +42,7 @@ class AvailabilityStatus(StrEnum):
     LIMITED = "LIMITED"
     SOLD_OUT = "SOLD_OUT"
     CLOSED = "CLOSED"
+    ERROR = "ERROR"
 
     @property
     def label(self) -> str:
@@ -52,6 +53,7 @@ class AvailabilityStatus(StrEnum):
             AvailabilityStatus.LIMITED: "마감 임박",
             AvailabilityStatus.SOLD_OUT: "매진",
             AvailabilityStatus.CLOSED: "예약 종료",
+            AvailabilityStatus.ERROR: "조회 실패",
         }[self]
 
     @property

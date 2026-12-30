@@ -1,4 +1,5 @@
 from ticket_assistant.adapters.base import (
+    AvailabilitySource,
     ElementState,
     PageAssessment,
     PageKind,
@@ -9,6 +10,7 @@ from ticket_assistant.adapters.base import (
 from ticket_assistant.adapters.registry import ProviderRegistry, default_registry
 
 __all__ = [
+    "AvailabilitySource",
     "ElementState",
     "PageAssessment",
     "PageKind",

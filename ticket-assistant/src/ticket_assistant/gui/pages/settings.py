@@ -29,7 +29,12 @@ _STATUS_COLORS = {
     PolicyStatus.PROHIBITED: (theme.DANGER, theme.DANGER_SOFT),
 }
 # 실제 예약처의 남은 자리를 읽는 Adapter는 아직 없어 READ_AVAILABILITY는 내놓지 않는다.
-_SHOWN = (Capability.OPEN_PAGE, Capability.ALERT, Capability.OBSERVE_PAGE)
+_SHOWN = (
+    Capability.OPEN_PAGE,
+    Capability.ALERT,
+    Capability.OBSERVE_PAGE,
+    Capability.WATCH_AVAILABILITY,
+)
 
 
 class ProviderCard(Card):
@@ -118,7 +123,8 @@ class SettingsPage(Page):
         column.addWidget(
             label(
                 "공개된 규칙으로 확인한 기능만 켜 두었습니다. 자동 좌석 선택과 자동 결제는 모든 실제 예약처에서 "
-                "금지돼 있고, 켜는 방법도 없습니다. 남은 좌석이나 시간을 읽는 기능은 아직 없습니다.",
+                "금지돼 있고, 켜는 방법도 없습니다. 취소표 감시는 되풀이해 조회해도 된다는 근거를 찾은 예약처가 "
+                "아직 없어 연습 사이트에서만 쓸 수 있습니다.",
                 "muted",
                 wrap=True,
             )

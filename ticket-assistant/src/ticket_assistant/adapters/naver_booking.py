@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from ticket_assistant.adapters.generic import GenericAdapter, open_and_alert, reading
+from ticket_assistant.adapters.generic import GenericAdapter, open_and_alert, reading, watching
 from ticket_assistant.core.policy import PolicyStatus, ProviderPolicy
 from ticket_assistant.models import ReservationType
 
@@ -25,6 +25,10 @@ class NaverBookingAdapter(GenericAdapter):
                 "이용약관과 robots.txt를 열지 못해 자동화 조항을 확인하지 못했습니다.",
                 "https://policy.naver.com/rules/service.html",
                 dt.date(2026, 12, 29),
+            ),
+            watching(
+                PolicyStatus.UNVERIFIED,
+                "약관의 자동화 조항을 확인하지 못해, 허용된다는 답변을 받기 전에는 켤 수 없습니다.",
             ),
         )
     )

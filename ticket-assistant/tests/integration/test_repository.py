@@ -1,6 +1,9 @@
 import datetime as dt
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -126,6 +129,78 @@ def test_reopening_keeps_data_and_newer_schema_is_refused(tmp_path):
     db.close()
     with pytest.raises(DatabaseVersionError, match="업데이트"):
         Repository(path)
+
+
+@pytest.fixture
+def version_one(tmp_path) -> Path:
+    """버전 1의 앱이 쓰던 자료 파일."""
+    path = tmp_path / "reservations.db"
+    dump = Path(__file__).parents[1] / "fixtures" / "reservations_v1.sql"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(dump.read_text(encoding="utf-8"))
+    return path
+
+
+def tables(path: Path) -> set[str]:
+    with closing(sqlite3.connect(path)) as db:
+        return {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def test_data_from_the_first_version_is_kept_and_backed_up(version_one):
+    before = tables(version_one)
+    repository = Repository(version_one)
+    assert repository.plans()[0].product_name == "쓰던 예약"
+    assert repository.plans()[0].armed
+    assert repository.presets()[0].name == "주말"
+    assert repository.history()[0].title == "지난 예약"
+    assert repository.load_settings().login_lead_minutes == 25
+    assert len(repository.opening_rules()) == 3
+    assert {"watch_tasks", "availability_snapshots", "notification_history"} <= tables(version_one)
+
+    backup = version_one.with_name("reservations.v1.db")
+    assert tables(backup) == before
+    with closing(sqlite3.connect(backup)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM plans").fetchone() == (1,)
+    assert {p.name for p in version_one.parent.iterdir()} == {version_one.name, backup.name}
+
+
+def test_reopening_does_not_back_up_again(version_one):
+    Repository(version_one)
+    backup = version_one.with_name("reservations.v1.db")
+    backup.unlink()
+    assert len(Repository(version_one).plans()) == 1
+    assert not backup.exists()
+
+
+def test_new_file_needs_no_backup(tmp_path):
+    Repository(tmp_path / "reservations.db")
+    assert [p.name for p in tmp_path.iterdir()] == ["reservations.db"]
+
+
+def test_data_is_untouched_when_the_backup_cannot_be_made(version_one, monkeypatch):
+    def fail(*_):
+        raise PermissionError("사본을 만들 수 없다")
+
+    monkeypatch.setattr(os, "replace", fail)
+    before = tables(version_one)
+    with pytest.raises(PermissionError):
+        Repository(version_one)
+    assert tables(version_one) == before
+
+
+def test_backup_is_deleted_after_a_month_or_with_the_history(version_one):
+    repository = Repository(version_one)
+    backup = version_one.with_name("reservations.v1.db")
+    made = dt.datetime.fromtimestamp(backup.stat().st_mtime, dt.UTC)
+    repository.delete_backups(older_than=made)
+    assert backup.exists()
+    repository.delete_backups(older_than=made + dt.timedelta(seconds=1))
+    assert not backup.exists()
+
+    backup.write_bytes(b"")
+    repository.clear_history()
+    assert not backup.exists()
 
 
 def test_two_threads_can_write_together(repository):

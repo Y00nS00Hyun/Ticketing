@@ -2,12 +2,15 @@
 
 import ast
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 from ticket_assistant.adapters.registry import default_registry
 from ticket_assistant.browser.manager import BrowserOptions
+from ticket_assistant.services.repository import Repository
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "src" / "ticket_assistant"
@@ -61,6 +64,7 @@ def uses_playwright(path: Path) -> bool:
 def test_the_scan_really_covers_the_app():
     names = {path.name for path in APP_FILES}
     assert {"manager.py", "observer.py", "session.py", "orchestrator.py"} <= names
+    assert {"repository.py", "watch_repository.py", "event_repository.py"} <= names
     # 검사 방식이 유효한지, 실제로 누르는 코드가 있는 파일로 확인한다.
     autopilot = {name for name, _ in calls(ROOT / "mock_server" / "autopilot.py")}
     assert {"click", "fill"} <= autopilot
@@ -119,8 +123,11 @@ def test_headless_browser_cannot_store_logins(tmp_path):
         BrowserOptions(headless=True, profile_dir=tmp_path)
 
 
-def test_database_has_no_place_for_credentials():
-    text = (APP / "services" / "repository.py").read_text(encoding="utf-8")
-    schema = text.split('_SCHEMA = """')[1].split('"""')[0].lower()
-    for word in ("password", "cookie", "token", "card", "account"):
-        assert word not in schema
+def test_database_has_no_place_for_credentials(tmp_path):
+    path = tmp_path / "x.db"
+    Repository(path)
+    with closing(sqlite3.connect(path)) as db:
+        schema = " ".join(text for (text,) in db.execute("SELECT sql FROM sqlite_master") if text)
+    assert "watch_tasks" in schema
+    for word in ("password", "cookie", "token", "card", "account", "secret", "webhook"):
+        assert word not in schema.lower()

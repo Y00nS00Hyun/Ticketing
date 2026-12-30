@@ -28,13 +28,14 @@
 
 | 폴더 | 맡은 일 | 불러 쓰는 것 |
 |---|---|---|
-| `models` | 예약, 프리셋, 오픈 규칙, 이력, 좌석 선호 (Pydantic) | `core.redaction` |
+| `models` | 예약, 프리셋, 오픈 규칙, 이력, 좌석 선호, 감시 작업과 회차 상태 (Pydantic) | `core.redaction` |
 | `config` | 설정값, 파일 위치, 로그 설정 | `models`, `core.redaction` |
-| `core` (바탕) | 상태 머신, 정책 판정, 사건, 오류, 비밀값 가리기 | `models` |
+| `core` (바탕) | 상태 머신, 정책 판정, 사건, 오류, 비밀값 가리기, 날짜와 시각을 적는 방법 | `models` |
 | `core` (흐름) | `session.py`는 예약 한 건, `orchestrator.py`는 여러 건을 관리 | 바탕, `adapters`, `browser`, `services`, `config` |
 | `adapters` | 예약처별 주소, 화면 해석 방법, 허용 범위 | `core.policy`, `models` |
 | `browser` | 브라우저 실행, 탭 추적, 화면 읽기 | `adapters.base`, `config`, `core` 바탕 |
 | `services` | 시각, 오픈 타이머, 저장소, 알림음, 회차 비교, 지점별 오픈 규칙 | `models`, `config`, `core.events` |
+| `repositories` | 취소표 감시의 작업, 회차 상태, 이력, 알림 기록 | `models`, `services.repository` |
 | `vision` | 배치도에서 좌석 찾기와 추천 | `models` |
 | `gui` | 창과 화면 10개 | `browser`를 뺀 나머지 |
 
@@ -88,6 +89,8 @@ IDLE
 
 선언하지 않은 기능은 `PROHIBITED`로 본다. 자동 조작(`LOCAL_AUTOMATION`)은 `is_local`인 Adapter만 선언할 수 있고, 다른 Adapter가 선언하면 앱이 시작할 때 오류가 난다.
 
+취소표 감시(`WATCH_AVAILABILITY`)는 `ALLOWED`일 때만 켜진다. `UNVERIFIED`이면 사용자가 동의해도 켤 수 없다. `is_local`이 아닌 Adapter가 `ALLOWED`로 선언하려면 근거 주소와 확인한 날짜가 있어야 하고, 없으면 앱이 시작할 때 오류가 난다.
+
 Adapter가 하는 일은 `classify()` 하나다. `PageObserver`가 읽은 `PageSnapshot`을 받아 로그인, 대기열, 좌석 배치도 같은 `PageKind`로 바꾼다. 누르거나 입력하는 함수는 없다.
 
 ### 새 예약처 추가하기
@@ -134,7 +137,8 @@ Adapter가 하는 일은 `classify()` 하나다. `PageObserver`가 읽은 `PageS
 
 | 이름 | 내용 |
 |---|---|
-| `reservations.db` | 예약, 프리셋, 오픈 규칙, 이력, 설정 (SQLite) |
+| `reservations.db` | 예약, 프리셋, 오픈 규칙, 이력, 설정, 취소표 감시 (SQLite) |
+| `reservations.v1.db` | 자료의 구조를 바꾸기 전에 남긴 사본. 30일이 지나거나 이력을 지우면 함께 지운다 |
 | `logs/` | 실행 로그. 1MB씩, 지난 파일은 5개까지 |
 | `sounds/` | 알림음. 처음 울릴 때 만든다 |
 | `browser-profile/` | 로그인 유지를 켰을 때만 생긴다 |
@@ -142,7 +146,9 @@ Adapter가 하는 일은 `classify()` 하나다. `PageObserver`가 읽은 `PageS
 
 브라우저 자체는 Playwright의 공용 폴더(`%LOCALAPPDATA%\ms-playwright`)에 있다.
 
-표마다 정렬과 검색에 쓰는 열을 몇 개 두고, 전체 내용은 Pydantic 모델의 JSON을 `payload` 열에 넣는다. 구조를 바꿀 때는 `SCHEMA_VERSION`을 올리고 `_migrate()`에 변환을 넣는다. 더 새로운 버전이 만든 파일은 열지 않는다.
+표마다 정렬과 검색에 쓰는 열을 몇 개 두고, 전체 내용은 Pydantic 모델의 JSON을 `payload` 열에 넣는다. 구조를 바꿀 때는 `services/repository.py`의 `_STEPS`에 바꾸는 문장을 한 단계로 더한다. 앱을 켤 때 사본을 남긴 다음 지금의 버전에서 한 단계씩 올린다. 더 새로운 버전이 만든 파일은 열지 않는다.
+
+감시 자료는 `repositories/`의 두 저장소가 쓴다. 응답 하나로 바뀌는 것을 한꺼번에 저장해야 하므로, 쓰는 함수는 `Repository.connect()`로 연 연결을 받는다.
 
 비밀번호, 쿠키, 카드 번호를 담는 열은 없다. 예약 주소에 계정 정보가 있거나 메모에 카드 번호가 있으면 저장하지 않는다. 파일과 화면의 로그는 모두 `core/redaction.py`를 거쳐 주소의 비밀값, 토큰, 이메일, 전화번호, 카드 번호를 가린다.
 

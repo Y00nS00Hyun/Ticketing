@@ -1,7 +1,9 @@
+import datetime as dt
+
 import pytest
 
 from ticket_assistant.adapters import default_registry
-from ticket_assistant.adapters.generic import GenericAdapter, open_and_alert
+from ticket_assistant.adapters.generic import GenericAdapter, open_and_alert, watching
 from ticket_assistant.core.errors import PolicyViolationError
 from ticket_assistant.core.policy import (
     Capability,
@@ -14,6 +16,7 @@ from ticket_assistant.core.policy import (
 
 REAL_PROVIDERS = [adapter for adapter in default_registry() if not adapter.is_local]
 READING = (Capability.OBSERVE_PAGE, Capability.READ_AVAILABILITY)
+WATCH = Capability.WATCH_AVAILABILITY
 
 
 @pytest.mark.parametrize(
@@ -96,6 +99,44 @@ def test_adapter_for_a_real_site_cannot_declare_automation():
 
     with pytest.raises(ValueError, match="로컬 모의 서버"):
         Cheater()
+
+
+@pytest.mark.parametrize("adapter", REAL_PROVIDERS, ids=lambda a: a.id)
+def test_watching_a_real_provider_cannot_be_switched_on(adapter):
+    """근거가 없으면 사용자가 동의해도 켜지지 않고, 조회하는 코드도 없다."""
+    assert WATCH in adapter.policy.declarations
+    assert not adapter.policy.can_toggle(WATCH)
+    assert not adapter.policy.is_enabled(WATCH, dict.fromkeys(Capability, True))
+    assert adapter.availability_source(adapter.official_url or "https://example.com/") is None
+
+
+def test_watching_is_allowed_on_the_local_practice_site():
+    policy = default_registry().get("mock_escape").policy
+    assert policy.is_enabled(WATCH, {})
+    assert not policy.is_enabled(WATCH, {WATCH: False})
+
+
+@pytest.mark.parametrize(
+    ("source_url", "checked_on", "accepted"),
+    [
+        ("", None, False),
+        ("https://example.com/terms", None, False),
+        ("", dt.date(2027, 1, 1), False),
+        ("https://example.com/terms", dt.date(2027, 1, 1), True),
+    ],
+)
+def test_watching_a_real_provider_needs_a_written_basis(source_url, checked_on, accepted):
+    class Permitted(GenericAdapter):
+        id = "permitted"
+        policy = ProviderPolicy.of(
+            (watching(PolicyStatus.ALLOWED, "허용한다는 안내", source_url, checked_on),)
+        )
+
+    if accepted:
+        assert Permitted().policy.can_toggle(WATCH)
+    else:
+        with pytest.raises(ValueError, match="근거 주소"):
+            Permitted()
 
 
 @pytest.mark.parametrize(

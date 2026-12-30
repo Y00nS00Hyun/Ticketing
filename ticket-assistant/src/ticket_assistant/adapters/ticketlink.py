@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from ticket_assistant.adapters.generic import GenericAdapter, open_and_alert, reading
+from ticket_assistant.adapters.generic import GenericAdapter, open_and_alert, reading, watching
 from ticket_assistant.core.policy import PolicyStatus, ProviderPolicy
 from ticket_assistant.models import ReservationType
 
@@ -17,6 +17,12 @@ class TicketlinkAdapter(GenericAdapter):
         (
             *open_and_alert(),
             *reading(
+                PolicyStatus.PROHIBITED,
+                "robots.txt가 자동화 도구의 /reserve 접근을 막고 있습니다.",
+                "https://www.ticketlink.co.kr/robots.txt",
+                dt.date(2026, 12, 29),
+            ),
+            watching(
                 PolicyStatus.PROHIBITED,
                 "robots.txt가 자동화 도구의 /reserve 접근을 막고 있습니다.",
                 "https://www.ticketlink.co.kr/robots.txt",

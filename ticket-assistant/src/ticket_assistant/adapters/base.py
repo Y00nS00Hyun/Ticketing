@@ -5,6 +5,7 @@ Adapter는 화면을 읽고 해석하는 방법만 안다. 클릭이나 입력�
 
 from __future__ import annotations
 
+import datetime as dt
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -18,6 +19,9 @@ from ticket_assistant.models import (
     ReservationPlan,
     ReservationType,
     SlotAvailability,
+    SlotQuery,
+    SlotReading,
+    WatchProduct,
 )
 
 
@@ -102,6 +106,30 @@ class PageAssessment:
     used_fallback: bool = False
 
 
+class AvailabilitySource(ABC):
+    """예약처 하나의 회차 목록을 읽는다. 누르거나 입력하는 함수는 없다.
+
+    products()와 read()는 응답이 올 때까지 돌아오지 않으므로 작업 스레드에서 부른다.
+    """
+
+    min_interval: ClassVar[dt.timedelta] = dt.timedelta(seconds=60)
+    """같은 조회를 되풀이하는 가장 짧은 간격"""
+    request_gap: ClassVar[dt.timedelta] = dt.timedelta(seconds=2)
+    """요청과 요청 사이"""
+
+    @abstractmethod
+    def products(self) -> tuple[WatchProduct, ...]:
+        """고를 수 있는 지점·테마."""
+
+    @abstractmethod
+    def read(self, query: SlotQuery) -> SlotReading:
+        """접근을 막으면 AccessRestrictedError, 그 밖의 실패는 AvailabilityReadError를 던진다."""
+
+    @abstractmethod
+    def booking_url(self, query: SlotQuery) -> str:
+        """사용자가 열 예약 페이지."""
+
+
 class ProviderAdapter(ABC):
     id: ClassVar[str]
     display_name: ClassVar[str]
@@ -123,6 +151,12 @@ class ProviderAdapter(ABC):
         automation = self.policy.status(Capability.LOCAL_AUTOMATION)
         if automation is not PolicyStatus.PROHIBITED and not self.is_local:
             raise ValueError(f"{self.id}: 자동 조작은 로컬 모의 서버 Adapter만 선언할 수 있습니다.")
+        watching = self.policy.declarations.get(Capability.WATCH_AVAILABILITY)
+        allowed = watching is not None and watching.status is PolicyStatus.ALLOWED
+        if allowed and not self.is_local and not (watching.source_url and watching.checked_on):
+            raise ValueError(
+                f"{self.id}: 취소표 감시를 허용하려면 근거 주소와 확인한 날짜가 있어야 합니다."
+            )
 
     def accepts_url(self, url: str) -> bool:
         if self.is_local:
@@ -138,6 +172,10 @@ class ProviderAdapter(ABC):
     def login_url(self, plan: ReservationPlan) -> str:
         """오픈 전에 로그인하도록 열어 줄 주소."""
         return self.official_url or plan.reservation_url
+
+    def availability_source(self, site_url: str) -> AvailabilitySource | None:
+        """취소표를 감시할 때 회차를 읽는 방법. 허용된다는 근거가 있는 예약처에만 만든다."""
+        return None
 
     @abstractmethod
     def classify(self, snapshot: PageSnapshot) -> PageAssessment: ...

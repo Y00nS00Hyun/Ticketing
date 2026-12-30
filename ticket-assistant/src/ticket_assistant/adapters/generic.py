@@ -62,6 +62,15 @@ def reading(
     )
 
 
+def watching(
+    status: PolicyStatus, basis: str, source_url: str = "", checked_on=None
+) -> CapabilityDeclaration:
+    """취소표 감시. 앱이 사람 없이 되풀이해 묻는 일이라 화면 읽기와 따로 판정한다."""
+    return CapabilityDeclaration(
+        Capability.WATCH_AVAILABILITY, status, basis, source_url, checked_on
+    )
+
+
 class GenericAdapter(ProviderAdapter):
     id = "generic"
     display_name = "일반 예약 사이트"
@@ -72,6 +81,10 @@ class GenericAdapter(ProviderAdapter):
             *reading(
                 PolicyStatus.UNVERIFIED,
                 "사이트마다 규칙이 다릅니다. 이용약관을 직접 확인한 뒤 켜 주세요.",
+            ),
+            watching(
+                PolicyStatus.PROHIBITED,
+                "어느 사이트인지 미리 알 수 없어, 되풀이해 조회해도 되는지 확인할 수 없습니다.",
             ),
         )
     )

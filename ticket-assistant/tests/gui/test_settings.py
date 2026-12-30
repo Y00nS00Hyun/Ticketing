@@ -116,7 +116,10 @@ def test_only_working_and_permitted_features_are_offered(page):
     """자동 좌석 선택도, 아직 만들지 않은 예약 가능 여부 읽기도 켤 수 있는 것처럼 보이지 않는다."""
     offered = {Capability.OPEN_PAGE, Capability.ALERT, Capability.OBSERVE_PAGE}
     for card in page.providers.values():
-        assert set(card.toggles) == offered
+        watch = card.toggles[Capability.WATCH_AVAILABILITY]
+        assert set(card.toggles) == {*offered, Capability.WATCH_AVAILABILITY}
+        assert not watch.isEnabled()
+        assert not watch.isChecked()
 
 
 def test_switched_off_provider_does_not_start(desk, page, qtbot):

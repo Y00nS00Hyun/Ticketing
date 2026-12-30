@@ -35,6 +35,7 @@ _MOCK_POLICY = ProviderPolicy.of(
         *open_and_alert(),
         CapabilityDeclaration(Capability.OBSERVE_PAGE, PolicyStatus.ALLOWED, _LOCAL),
         CapabilityDeclaration(Capability.READ_AVAILABILITY, PolicyStatus.ALLOWED, _LOCAL),
+        CapabilityDeclaration(Capability.WATCH_AVAILABILITY, PolicyStatus.ALLOWED, _LOCAL),
         CapabilityDeclaration(Capability.LOCAL_AUTOMATION, PolicyStatus.ALLOWED, _LOCAL),
     )
 )

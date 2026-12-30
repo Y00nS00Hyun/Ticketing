@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from ticket_assistant.adapters.generic import GenericAdapter, open_and_alert, reading
+from ticket_assistant.adapters.generic import GenericAdapter, open_and_alert, reading, watching
 from ticket_assistant.core.policy import PolicyStatus, ProviderPolicy
 from ticket_assistant.models import OpeningRule, ReservationType
 
@@ -52,6 +52,13 @@ class KeyescapeAdapter(GenericAdapter):
                 PolicyStatus.UNVERIFIED,
                 "예약 페이지가 '매크로 사용 등 비정상적인 예약 행위'를 제한한다고 안내합니다. "
                 "화면을 읽기만 하는 것이 허용되는지는 확인하지 못했습니다.",
+                RESERVATION_PAGE,
+                CHECKED_ON,
+            ),
+            watching(
+                PolicyStatus.UNVERIFIED,
+                "예약 페이지가 매크로 사용을 제한한다고 안내합니다. 되풀이해 조회하기만 하는 것도 "
+                "해당하는지 확인하지 못해, 허용된다는 답변을 받기 전에는 켤 수 없습니다.",
                 RESERVATION_PAGE,
                 CHECKED_ON,
             ),

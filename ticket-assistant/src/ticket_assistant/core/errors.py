@@ -19,8 +19,19 @@ class LayoutChangedError(TicketAssistantError):
     """페이지에서 알고 있던 요소를 찾지 못했다."""
 
 
-class AccessRestrictedError(TicketAssistantError):
+class _AnswerError(TicketAssistantError):
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+        """사이트가 기다리라고 한 시간(초). 말하지 않았으면 None."""
+
+
+class AccessRestrictedError(_AnswerError):
     """사이트가 접근을 제한했다. 다시 시도하지 않는다."""
+
+
+class AvailabilityReadError(_AnswerError):
+    """회차 목록을 읽지 못했다. 간격을 두고 다시 물을 수 있다."""
 
 
 class BrowserUnavailableError(TicketAssistantError):
