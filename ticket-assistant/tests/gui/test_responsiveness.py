@@ -8,7 +8,8 @@ import time
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QWidget
 
 from tests.gui.test_practice import begin
 from ticket_assistant.core.events import QueueProgress
@@ -19,18 +20,20 @@ LIMIT = 0.25
 STOP_LIMIT = 0.5
 
 
-class Pulse(QObject):
-    """GUI 스레드에서 5ms마다 뛰면서 가장 길게 멈춘 시간을 잰다."""
+class Pulse(QTimer):
+    """GUI 스레드에서 5ms마다 뛰면서 가장 길게 멈춘 시간을 잰다.
 
-    def __init__(self) -> None:
-        super().__init__()
+    부모가 있어야 한다. 없으면 실패한 시험이 남긴 것을 엔진 스레드의 GC가 지워 프로세스가 죽는다.
+    """
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
         self.worst = 0.0
         self.beats = 0
         self._last = time.perf_counter()
-        self._timer = QTimer(self)
-        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._timer.timeout.connect(self._beat)
-        self._timer.start(5)
+        self.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timeout.connect(self._beat)
+        self.start(5)
 
     def _beat(self) -> None:
         now = time.perf_counter()
@@ -52,10 +55,10 @@ def big_map(rows: int = 60, columns: int = 100) -> np.ndarray:
 
 
 @pytest.fixture
-def pulse(qtbot):
+def pulse(desk, qtbot):
     # 창을 만들고 처음 그리는 시간은 빼고 잰다.
     qtbot.wait(300)
-    return Pulse()
+    return Pulse(desk.window)
 
 
 def report(capsys, name: str, pulse: Pulse) -> None:
@@ -77,7 +80,7 @@ def test_window_keeps_moving_while_a_large_map_is_analysed(desk, qtbot, capsys):
     page = desk.window.seat_map
     desk.window.go_to("seat_map")
     qtbot.wait(300)
-    pulse = Pulse()
+    pulse = Pulse(desk.window)
     started = time.perf_counter()
     with qtbot.waitSignal(page.analyzer.finished, timeout=30_000):
         page.load(big_map())
