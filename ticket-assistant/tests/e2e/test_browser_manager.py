@@ -11,16 +11,27 @@ from tests.processes import SLOW_EXIT, browser_pids, frozen, is_running, kill, k
 from tests.support import Recorder, until
 from ticket_assistant.browser.manager import BrowserManager, BrowserOptions
 from ticket_assistant.core.errors import BrowserUnavailableError, NavigationFailedError
-from ticket_assistant.core.events import BrowserStatusChanged, EventBus
+from ticket_assistant.core.events import BrowserStatusChanged, EventBus, FileDownloaded
 
 PAGE = "data:text/html,<title>{0}</title><h1>{0}</h1>"
 
 
+HALF_A_FILE = (
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 1000\r\n"
+    b"Content-Disposition: attachment; filename=ticket.pdf\r\n\r\n%PDF"
+)
+
+
 @contextlib.asynccontextmanager
-async def silent_server():
-    """연결은 받지만 아무 응답도 하지 않는 서버."""
+async def silent_server(answer: bytes = b""):
+    """연결을 받아 answer까지만 보내고, 끝날 때까지 더 말하지 않는 서버."""
     writers: list[asyncio.StreamWriter] = []
-    server = await asyncio.start_server(lambda _, w: writers.append(w), "127.0.0.1", 0)
+
+    def connected(_, writer: asyncio.StreamWriter) -> None:
+        writers.append(writer)
+        writer.write(answer)
+
+    server = await asyncio.start_server(connected, "127.0.0.1", 0)
     try:
         yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
     finally:
@@ -106,6 +117,48 @@ async def test_dialogs_wait_for_the_person(browser):
     assert not answer.done(), "앱이 확인창을 대신 처리했다"
     await dialog.accept()
     assert await answer is True
+
+
+async def start_download(browser, folder, url):
+    browser.configure(BrowserOptions(headless=True, downloads_dir=folder))
+    context = await browser.ensure_started()
+    page = await context.new_page()
+    async with context.expect_event("download") as started:
+        with pytest.raises(PlaywrightError, match="Download is starting"):
+            await page.goto(url)
+    return await started.value
+
+
+async def test_download_cut_off_by_the_network_leaves_nothing(browser, tmp_path):
+    """받다가 끊긴 것은 브라우저가 보여 준다. 앱은 반쪽짜리 파일을 남기지 않는다."""
+    seen = Recorder(browser._bus)
+    async with silent_server(HALF_A_FILE) as url:
+        download = await start_download(browser, tmp_path / "downloads", url)
+    assert await download.failure() == "canceled"
+    await asyncio.sleep(0.3)
+    assert not (tmp_path / "downloads").exists()
+    assert seen.of(FileDownloaded) == []
+
+
+async def test_download_lost_by_closing_the_browser_is_told(browser, tmp_path):
+    seen = Recorder(browser._bus)
+    async with silent_server(HALF_A_FILE) as url:
+        await start_download(browser, tmp_path, url)
+        await browser.stop()
+        await until(lambda: bool(seen.of(FileDownloaded)))
+    assert seen.of(FileDownloaded) == [FileDownloaded("ticket.pdf", None)]
+    assert not list(tmp_path.glob("ticket*"))
+
+
+async def test_download_that_cannot_be_written_is_told(browser, tmp_path):
+    folder = tmp_path / "downloads"
+    folder.write_text("폴더가 아니라 파일이다", encoding="utf-8")
+    seen = Recorder(browser._bus)
+    whole = HALF_A_FILE.replace(b"1000", b"4")
+    async with silent_server(whole) as url:
+        await start_download(browser, folder, url)
+        await until(lambda: bool(seen.of(FileDownloaded)))
+    assert seen.of(FileDownloaded) == [FileDownloaded("ticket.pdf", None)]
 
 
 async def test_killed_browser_is_noticed_and_can_be_reopened(browser):

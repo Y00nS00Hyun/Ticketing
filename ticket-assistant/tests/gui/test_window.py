@@ -2,17 +2,24 @@
 
 import datetime as dt
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QPushButton
 
 from tests.gui.desk import GENERIC, OPENED, Desk, buttons, click, rows
 from tests.support import make_plan
 from ticket_assistant.config.settings import AppSettings
-from ticket_assistant.core.events import AlertKind, AlertRaised, BrowserStatusChanged, TabInfo
+from ticket_assistant.core.events import (
+    AlertKind,
+    AlertRaised,
+    BrowserStatusChanged,
+    FileDownloaded,
+    TabInfo,
+)
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.gui.main_window import STOP_SHORTCUT
 from ticket_assistant.gui.widgets import confirm
@@ -127,6 +134,20 @@ def test_desktop_alert_is_shown_only_when_wanted(desk):
     assert tray.shown == [("1분 남았습니다", "준비해 주세요.")]
 
 
+@pytest.mark.parametrize(
+    ("path", "words"),
+    [(Path("C:/받은 파일/예매 확인.pdf"), "저장했습니다"), (None, "저장하지 못했습니다")],
+)
+def test_downloads_are_told_without_a_sound(desk, path, words):
+    desk.window.tray = tray = FakeTray()
+    desk.tell(FileDownloaded("예매 확인.pdf", path))
+    [(title, message)] = tray.shown
+    assert words in title
+    assert desk.window.notice.text == f"{title} — {message}"
+    assert (str(path) if path else "예매 확인.pdf") in desk.window.notice.text
+    assert desk.sounds.played == []
+
+
 def test_old_notice_goes_away_when_the_plan_moves_on(desk):
     first, second = desk.plan(), desk.plan()
     for plan in (first, second):
@@ -178,6 +199,24 @@ def test_emergency_key_works_in_every_window(desk, qtbot, open_window):
     in_dialog(press)
     open_window(desk.window)
     qtbot.waitUntil(lambda: desk.state(plan) is State.STOPPED)
+
+
+@pytest.mark.parametrize(
+    "open_window",
+    [
+        lambda window: window.edit_plan(None),
+        lambda window: window.schedule._open_rules(),
+        lambda window: window._ask_closing(1, True),
+        lambda window: confirm(window, "삭제", "삭제할까요?", "삭제"),
+    ],
+    ids=["예약 편집", "오픈 규칙", "닫기 확인", "확인 창"],
+)
+def test_closed_dialogs_do_not_pile_up(desk, qtbot, open_window):
+    """앱은 며칠씩 켜 둔다. 닫은 창이 남으면 쓸수록 무거워진다."""
+    in_dialog(lambda dialog: dialog.close())
+    open_window(desk.window)
+    qtbot.wait(50)
+    assert desk.window.findChildren(QDialog) == []
 
 
 def test_emergency_stop_with_nothing_running_says_so(desk, qtbot):

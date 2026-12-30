@@ -7,9 +7,10 @@ import os
 import sqlite3
 import sys
 import threading
+from pathlib import Path
 from types import TracebackType
 
-from PySide6.QtCore import QLockFile
+from PySide6.QtCore import QLockFile, QStandardPaths
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from ticket_assistant.config.logging_setup import configure_logging
@@ -27,6 +28,11 @@ logger = logging.getLogger(__name__)
 def prepare_environment() -> None:
     """실행 파일로 돌 때도 앱 폴더가 아니라 사용자 공용 폴더의 브라우저를 쓴다."""
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(shared_browsers_path()))
+
+
+def downloads_folder() -> Path:
+    """사용자의 다운로드 폴더. 다른 드라이브로 옮겨 두었으면 옮긴 곳이다."""
+    return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation))
 
 
 def _log_uncaught(
@@ -60,7 +66,7 @@ def run() -> int:
         repository = Repository(paths.database)
         seed_opening_rules(repository)
         settings = repository.load_settings()
-        engine = Engine(paths, repository, settings)
+        engine = Engine(paths, repository, settings, downloads=downloads_folder())
         engine.start()
         window = MainWindow(engine, repository, paths, settings, feed)
     except Exception as error:

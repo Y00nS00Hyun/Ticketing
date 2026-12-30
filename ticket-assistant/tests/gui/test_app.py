@@ -10,6 +10,7 @@ import pytest
 from PySide6.QtCore import QLockFile
 
 from tests.support import make_plan
+from ticket_assistant.app import downloads_folder
 from ticket_assistant.config.paths import AppPaths
 from ticket_assistant.services.repository import Repository
 
@@ -28,6 +29,7 @@ resume_waiting = MainWindow.resume_waiting
 def resume_then_close(window):
     resume_waiting(window)
     print("{OPENED}")
+    print("받은 파일을 둘 곳:", window.context.bridge._engine._downloads)
     QTimer.singleShot(500, window.quit)
 
 MainWindow.resume_waiting = resume_then_close
@@ -56,6 +58,7 @@ def test_app_opens_its_window_and_closes_cleanly(tmp_path):
     result = launch(tmp_path)
     assert result.returncode == 0, result.stderr
     assert OPENED in result.stdout
+    assert f"받은 파일을 둘 곳: {downloads_folder()}\n" in result.stdout
     assert Repository(AppPaths(tmp_path).database).opening_rules()
     log = AppPaths(tmp_path).logs / "ticket-assistant.log"
     assert "Traceback" not in log.read_text(encoding="utf-8")
