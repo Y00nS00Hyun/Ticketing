@@ -130,6 +130,8 @@ def click(root: QWidget, name: str) -> None:
 
 
 def rows(table) -> list[list[str]]:
+    # 바뀐 내용도 다음 이벤트 처리 때 표에 나타난다.
+    QApplication.processEvents()
     return [
         [table.item(r, c).text() for c in range(table.columnCount())]
         for r in range(table.rowCount())

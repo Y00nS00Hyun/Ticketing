@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QPushButton,
     QStackedWidget,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -123,6 +122,7 @@ class MainWindow(QMainWindow):
         self.context = AppContext(engine, repository, paths, settings)
         self._sounds = sounds or SoundPlayer(paths.sounds)
         self._quitting = False
+        self._closed = False
 
         self.dashboard = DashboardPage(self.context)
         self.schedule = SchedulePage(self.context)
@@ -165,7 +165,14 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(0)
 
         self.notice = NoticeBar()
-        self.stop_button = self._emergency_button()
+        self.stop_button = button(
+            "긴급 중단",
+            self.emergency_stop,
+            "danger",
+            f"진행 중인 예약을 모두 즉시 멈춥니다 ({STOP_SHORTCUT}). 브라우저 창은 닫지 않습니다.",
+        )
+        self._add_stop_key(self)
+        QApplication.instance().focusWindowChanged.connect(self._add_stop_key_to_dialog)
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
@@ -197,18 +204,14 @@ class MainWindow(QMainWindow):
 
     # 화면 구성 ----------------------------------------------------------------
 
-    def _emergency_button(self) -> QPushButton:
-        widget = button(
-            "긴급 중단",
-            self.emergency_stop,
-            "danger",
-            f"진행 중인 예약을 모두 즉시 멈춥니다 ({STOP_SHORTCUT}). 브라우저 창은 닫지 않습니다.",
-        )
-        shortcut = QShortcut(QKeySequence(STOP_SHORTCUT), self)
-        # 편집 창이 떠 있어도 동작해야 한다.
-        shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
-        shortcut.activated.connect(self.emergency_stop)
-        return widget
+    def _add_stop_key(self, window: QWidget) -> None:
+        QShortcut(QKeySequence(STOP_SHORTCUT), window, self.emergency_stop).setObjectName("stop")
+
+    def _add_stop_key_to_dialog(self) -> None:
+        """편집 창이나 확인 창이 떠 있는 동안 본 창의 단축키는 듣지 않는다. 그 창에도 달아 준다."""
+        dialog = QApplication.activeModalWidget()
+        if dialog is not None and dialog.findChild(QShortcut, "stop") is None:
+            self._add_stop_key(dialog)
 
     def _top_bar(self) -> QFrame:
         self._now = label()
@@ -233,7 +236,7 @@ class MainWindow(QMainWindow):
         for title, action in (
             ("창 열기", self.bring_up),
             ("긴급 중단", self.emergency_stop),
-            ("종료", self.quit),
+            ("종료", self.close),
         ):
             entry = QAction(title, menu)
             entry.triggered.connect(lambda _=False, action=action: action())
@@ -349,13 +352,16 @@ class MainWindow(QMainWindow):
     # 닫기 --------------------------------------------------------------------
 
     def quit(self) -> None:
+        """묻지 않고 끝낸다."""
         self._quitting = True
         self.close()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         waiting = len(self.context.active_plans)
-        if waiting and not self._quitting:
-            choice = self._ask_closing(waiting)
+        # 앱이 연 브라우저는 앱과 함께 닫힌다. 결제하던 창이 말없이 사라지면 안 된다.
+        browsing = any(tab.url != "about:blank" for tab in self.browser.status.tabs)
+        if (waiting or browsing) and not self._quitting:
+            choice = self._ask_closing(waiting, browsing)
             if choice != "quit":
                 event.ignore()
                 if choice == "tray":
@@ -365,15 +371,27 @@ class MainWindow(QMainWindow):
         event.accept()
         QApplication.quit()
 
-    def _ask_closing(self, waiting: int) -> str:
+    def _ask_closing(self, waiting: int, browsing: bool) -> str:
+        self.bring_up()
+        details = []
+        if waiting:
+            details.append(
+                "종료하면 오픈 알림이 울리지 않습니다. 다음에 앱을 열면 이어서 기다립니다."
+            )
+        if browsing:
+            details.append(
+                "앱이 연 브라우저 창도 함께 닫힙니다. 예약이나 결제를 하는 중이면 먼저 마쳐 주세요."
+            )
         box = QMessageBox(self)
         box.setWindowTitle("Ticket Assistant 닫기")
-        box.setText(f"진행 중인 예약이 {waiting}건 있습니다.")
-        box.setInformativeText(
-            "종료하면 오픈 알림이 울리지 않습니다. 다음에 앱을 열면 이어서 기다립니다."
+        box.setText(
+            f"진행 중인 예약이 {waiting}건 있습니다."
+            if waiting
+            else "예약 페이지가 아직 열려 있습니다."
         )
+        box.setInformativeText("\n\n".join(details))
         tray = None
-        if self.tray is not None:
+        if waiting and self.tray is not None:
             tray = box.addButton("트레이에서 계속 기다리기", QMessageBox.ButtonRole.AcceptRole)
             tray.setProperty("kind", "primary")
             box.setDefaultButton(tray)
@@ -386,6 +404,10 @@ class MainWindow(QMainWindow):
         return "tray" if tray is not None and chosen is tray else "cancel"
 
     def shut_down(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        QApplication.instance().focusWindowChanged.disconnect(self._add_stop_key_to_dialog)
         for timer in (self._clock_timer, self._sync_timer):
             timer.stop()
         self.preferences.flush()

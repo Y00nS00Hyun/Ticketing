@@ -4,16 +4,18 @@ import datetime as dt
 from contextlib import closing
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QKeySequence, QShortcut, QWheelEvent
+from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QPushButton
 
 from tests.gui.desk import GENERIC, OPENED, Desk, buttons, click, rows
 from tests.support import make_plan
 from ticket_assistant.config.settings import AppSettings
-from ticket_assistant.core.events import AlertKind, AlertRaised
+from ticket_assistant.core.events import AlertKind, AlertRaised, BrowserStatusChanged, TabInfo
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.gui.main_window import STOP_SHORTCUT
+from ticket_assistant.gui.widgets import confirm
 from ticket_assistant.models import NotificationPreferences
 
 
@@ -148,11 +150,34 @@ def test_emergency_stop_stops_everything(desk, qtbot):
     assert not any(plan.armed for plan in desk.repository.plans())
 
 
-def test_emergency_shortcut_works_even_with_a_dialog_open(desk):
-    shortcut = next(
-        s for s in desk.window.findChildren(QShortcut) if s.key() == QKeySequence(STOP_SHORTCUT)
-    )
-    assert shortcut.context() is Qt.ShortcutContext.ApplicationShortcut
+def in_dialog(action) -> None:
+    """곧 뜰 창(모달)에서 할 일을 맡겨 둔다. 창을 띄우는 함수는 창이 닫혀야 돌아온다."""
+    QTimer.singleShot(200, lambda: action(QApplication.activeModalWidget()))
+
+
+@pytest.mark.parametrize(
+    "open_window",
+    [
+        lambda window: None,
+        lambda window: window.edit_plan(None),
+        lambda window: window.schedule._open_rules(),
+        lambda window: confirm(window, "삭제", "삭제할까요?", "삭제"),
+    ],
+    ids=["본 창", "예약 편집", "오픈 규칙", "확인 창"],
+)
+def test_emergency_key_works_in_every_window(desk, qtbot, open_window):
+    plan = desk.plan()
+    desk.context.start(plan)
+    qtbot.waitUntil(lambda: desk.state(plan) is State.WAITING_FOR_OPEN)
+
+    def press(dialog):
+        QTest.keySequence(QApplication.focusWidget() or desk.window, QKeySequence(STOP_SHORTCUT))
+        if dialog is not None:
+            dialog.close()
+
+    in_dialog(press)
+    open_window(desk.window)
+    qtbot.waitUntil(lambda: desk.state(plan) is State.STOPPED)
 
 
 def test_emergency_stop_with_nothing_running_says_so(desk, qtbot):
@@ -202,9 +227,9 @@ def test_closing_while_waiting_asks_first(desk, qtbot, monkeypatch, answer, visi
     desk.context.start(plan)
     qtbot.waitUntil(lambda: desk.state(plan) is State.WAITING_FOR_OPEN)
     asked = []
-    monkeypatch.setattr(desk.window, "_ask_closing", lambda count: asked.append(count) or answer)
+    monkeypatch.setattr(desk.window, "_ask_closing", lambda *args: asked.append(args) or answer)
     desk.window.close()
-    assert asked == [1]
+    assert asked == [(1, False)]
     assert desk.window.isVisible() is visible
     assert desk.window._clock_timer.isActive() is still_running
     if answer == "quit":
@@ -212,10 +237,55 @@ def test_closing_while_waiting_asks_first(desk, qtbot, monkeypatch, answer, visi
         assert desk.repository.plan(plan.id).armed, "다음에 이어서 기다릴 수 있어야 한다"
 
 
-def test_closing_without_plans_does_not_ask(desk, monkeypatch):
-    monkeypatch.setattr(desk.window, "_ask_closing", lambda _: pytest.fail("묻지 않아야 한다"))
+@pytest.mark.parametrize(
+    ("urls", "asks"),
+    [((), False), (("about:blank",), False), (("about:blank", "https://example.com/pay"), True)],
+)
+def test_closing_asks_when_an_open_page_would_be_lost(desk, monkeypatch, urls, asks):
+    tabs = tuple(TabInfo("", "", url, popup=False, active=False) for url in urls)
+    desk.tell(BrowserStatusChanged(bool(tabs), "", tabs))
+    asked = []
+    monkeypatch.setattr(desk.window, "_ask_closing", lambda *args: asked.append(args) or "cancel")
     desk.window.close()
-    assert not desk.window.isVisible()
+    assert asked == ([(0, True)] if asks else [])
+    assert desk.window.isVisible() is asks
+
+
+@pytest.mark.parametrize(
+    ("waiting", "browsing", "choices"),
+    [
+        (2, False, {"트레이에서 계속 기다리기": "tray", "종료": "quit", "취소": "cancel"}),
+        (2, True, {"트레이에서 계속 기다리기": "tray", "종료": "quit", "취소": "cancel"}),
+        (0, True, {"종료": "quit", "취소": "cancel"}),
+    ],
+)
+def test_closing_question_says_what_will_be_lost(desk, waiting, browsing, choices):
+    desk.window.tray = FakeTray()
+    desk.window.hide()  # 트레이 메뉴에서 '종료'를 골랐을 때도 묻는 창이 보여야 한다
+    for name, answer in choices.items():
+        seen = []
+
+        def choose(box, name=name, seen=seen):
+            seen.append(box.informativeText())
+            assert {b.text() for b in box.buttons()} == set(choices)
+            next(b for b in box.buttons() if b.text() == name).click()
+
+        in_dialog(choose)
+        assert desk.window._ask_closing(waiting, browsing) == answer
+        assert ("알림이 울리지 않습니다" in seen[0]) is (waiting > 0)
+        assert ("브라우저 창도 함께 닫힙니다" in seen[0]) is browsing
+    assert desk.window.isVisible()
+
+
+def test_closing_a_hidden_window_still_asks(desk, qtbot, monkeypatch):
+    plan = desk.plan()
+    desk.context.start(plan)
+    qtbot.waitUntil(lambda: desk.state(plan) is State.WAITING_FOR_OPEN)
+    desk.window.hide()
+    asked = []
+    monkeypatch.setattr(desk.window, "_ask_closing", lambda *args: asked.append(args) or "cancel")
+    desk.window.close()
+    assert asked == [(1, False)]
 
 
 def test_time_check_is_shown(desk, qtbot):

@@ -151,6 +151,22 @@ def test_ways_to_bring_in_a_picture(page, settle, drawing, tmp_path, monkeypatch
     assert len(settle(bring).seat_map.seats) == len(drawing.centers)
 
 
+def test_paste_key_works_right_after_choosing_the_page(desk, qtbot, drawing):
+    """화면을 목록에서 고르면 포커스가 목록에 남는다. 그때도 Ctrl+V를 들어야 한다."""
+    nav, analyzer = desk.window.nav, desk.window.seat_map.analyzer
+    paste = (Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+    QApplication.clipboard().setImage(to_qimage(drawing.image))
+    with qtbot.assertNotEmitted(analyzer.busy_changed, wait=100):
+        QTest.keyClick(nav, *paste)  # 다른 화면에서는 듣지 않는다
+    item = nav.item(list(desk.window.pages).index("seat_map"))
+    spot = nav.visualItemRect(item).center()
+    QTest.mouseClick(nav.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+    assert desk.window.seat_map.isVisible()
+    assert nav.hasFocus()
+    with qtbot.waitSignal(analyzer.finished, timeout=10_000):
+        QTest.keyClick(nav, *paste)
+
+
 def test_pasting_without_a_picture_is_explained(desk, page):
     QApplication.clipboard().setText("그림이 아님")
     click(page, "붙여넣기")

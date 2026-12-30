@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -152,9 +152,8 @@ class SeatMapPage(Page):
         self._later.setSingleShot(True)
         self._later.setInterval(150)
         self._later.timeout.connect(self._analyse_again)
-        shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
-        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        shortcut.activated.connect(self.paste)
+        # 화면 목록에 포커스가 남아 있어도 듣도록 창 전체에 건다. 다른 화면이 보이는 동안에는 듣지 않는다.
+        QShortcut(QKeySequence.StandardKey.Paste, self, self.paste)
         context.seat_target_changed.connect(self._preferences_changed)
         self._preferences_changed()
         self._update_buttons()
