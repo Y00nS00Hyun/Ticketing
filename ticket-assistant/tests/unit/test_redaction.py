@@ -25,11 +25,16 @@ SAMPLE = "x1y2z3" * 2
         "카드 4111-1111-1111-1111",
         "메일 someone@example.com 로 보냄",
         "전화 010-1234-5678",
+        "전화 01012345678",
+        "전화 +82 10-1234-5678",
+        "전화 02-123-5678",
+        "전화 031 1234 5678",
+        "전화 070-1234-5678",
     ],
 )
 def test_secrets_never_survive(line):
     hidden = redact(line)
-    for value in (SAMPLE, "4111", "someone@example.com", "010-1234-5678"):
+    for value in (SAMPLE, "4111", "someone@example.com", "1234", "5678"):
         assert value not in hidden
     assert "***" in hidden
 
