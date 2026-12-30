@@ -28,6 +28,8 @@ SPLIT = ("e2e", "gui")
 ALONE = ("gui/test_responsiveness.py",)
 TIMEOUT = 600.0
 
+# pytest의 요약 줄. 예: 1 failed, 12 passed in 3.21s
+_SUMMARY = re.compile(r"^\d+ \w.* in [\d.]+s\b", re.MULTILINE)
 _COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|warnings?)")
 
 
@@ -46,9 +48,10 @@ class Result:
 
     @property
     def counts(self) -> Counter[str]:
-        """pytest가 마지막 줄에 적은 개수. 예: {"passed": 12, "failed": 1}"""
-        lines = self.output.strip().splitlines()
-        found = _COUNT.findall(lines[-1]) if lines else []
+        """pytest가 요약에 적은 개수. 예: {"passed": 12, "failed": 1}"""
+        # 프로세스가 끝나면서 낸 경고가 요약 뒤에 붙을 수 있어 마지막 줄만 보지 않는다.
+        summaries = _SUMMARY.findall(self.output)
+        found = _COUNT.findall(summaries[-1]) if summaries else []
         return Counter({word: int(number) for number, word in found})
 
 
@@ -104,7 +107,8 @@ def run(job: Job, workspace: Path) -> Result:
     text = log.read_text(encoding="utf-8", errors="replace").strip()
     if seconds >= TIMEOUT:
         text += f"\n{TIMEOUT:.0f}초 안에 끝나지 않아 멈췄습니다."
-    return Result(job, code == 0, seconds, text)
+    # 요약이 없으면 시험을 다 돌리지 못하고 끝난 것이다. 종료 코드가 0이어도 통과가 아니다.
+    return Result(job, code == 0 and _SUMMARY.search(text) is not None, seconds, text)
 
 
 def main() -> int:
