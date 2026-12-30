@@ -11,7 +11,16 @@ from ticket_assistant.config.settings import BrowserKind, OpenWith, ProviderSett
 from ticket_assistant.core.policy import Capability, PolicyStatus
 from ticket_assistant.gui import theme
 from ticket_assistant.gui.context import AppContext
-from ticket_assistant.gui.widgets import Badge, Card, Page, button, confirm, label, row
+from ticket_assistant.gui.widgets import (
+    Badge,
+    Card,
+    ElidedLabel,
+    Page,
+    button,
+    confirm,
+    label,
+    row,
+)
 from ticket_assistant.services.clock import TimeSyncStatus
 
 _STATUS_COLORS = {
@@ -201,8 +210,7 @@ class SettingsPage(Page):
                     "자료 폴더 열기",
                     lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder)),
                 ),
-                label(folder, "muted"),
-                None,
+                ElidedLabel(folder, "muted"),
             )
         )
         return card

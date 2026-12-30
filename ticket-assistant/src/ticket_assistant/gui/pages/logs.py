@@ -71,6 +71,8 @@ class LogsPage(Page):
             return
         cursor = QTextCursor(self.view.document())
         cursor.movePosition(QTextCursor.MoveOperation.End)
+        # 묶지 않으면 한 줄마다 글 배치를 다시 계산해서, 기록이 몰릴 때 화면이 버벅인다.
+        cursor.beginEditBlock()
         for level, text in lines:
             style = QTextCharFormat()
             color = theme.INK
@@ -81,6 +83,7 @@ class LogsPage(Page):
             style.setForeground(QColor(color))
             prefix = "\n" if self.view.document().characterCount() > 1 else ""
             cursor.insertText(prefix + text, style)
+        cursor.endEditBlock()
         if self.follow.isChecked():
             bar = self.view.verticalScrollBar()
             bar.setValue(bar.maximum())

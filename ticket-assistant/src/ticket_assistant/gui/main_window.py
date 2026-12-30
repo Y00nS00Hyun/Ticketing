@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from ticket_assistant.config.paths import AppPaths
 from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.events import AlertKind, AlertRaised, Event, StateChanged
+from ticket_assistant.core.state_machine import State
 from ticket_assistant.engine import Engine
 from ticket_assistant.gui import theme
 from ticket_assistant.gui.analysis import AnalysisResult
@@ -314,8 +315,11 @@ class MainWindow(QMainWindow):
     # 알림 --------------------------------------------------------------------
 
     def _on_event(self, event: Event, _) -> None:
-        if isinstance(event, StateChanged) and event.plan_id == self.notice.plan_id:
-            self.notice.hide()
+        if isinstance(event, StateChanged):
+            if event.plan_id == self.notice.plan_id:
+                self.notice.hide()
+            if event.transition.target is State.INITIALIZING:
+                self._check_sound(event.plan_id)
         if not isinstance(event, AlertRaised):
             return
         self.notice.show_message(
@@ -327,6 +331,17 @@ class MainWindow(QMainWindow):
             if self.tray is not None:
                 self.tray.showMessage(event.title, event.message, theme.app_icon(), 10_000)
             QApplication.alert(self)
+
+    def _check_sound(self, plan_id: str) -> None:
+        """기다리기 시작할 때 알림음이 날 수 있는지 미리 알려 준다."""
+        plan = self.context.plan(plan_id)
+        if plan is None or not plan.notification_preferences.sound:
+            return
+        if not self._sounds.has_output():
+            self.notice.show_message(
+                "attention",
+                "소리를 낼 장치가 없어 알림음이 나지 않습니다. 스피커나 이어폰을 연결해 주세요.",
+            )
 
     def _share_colors(self, result: AnalysisResult) -> None:
         self.preferences.show_colors(result.seat_map.colors)
@@ -373,6 +388,7 @@ class MainWindow(QMainWindow):
     def shut_down(self) -> None:
         for timer in (self._clock_timer, self._sync_timer):
             timer.stop()
+        self.preferences.flush()
         self.practice.close_servers()
         self.seat_map.analyzer.close()
         self.context.bridge.close()

@@ -131,6 +131,7 @@ class PreferencesPage(Page):
         self._later.setSingleShot(True)
         self._later.setInterval(200)
         self._later.timeout.connect(self._save)
+        context.seat_target_leaving.connect(self.flush)
         context.seat_target_changed.connect(self.refresh)
         self.refresh()
 
@@ -200,6 +201,12 @@ class PreferencesPage(Page):
     def _schedule(self) -> None:
         if not self._loading:
             self._later.start()
+
+    def flush(self) -> None:
+        """잠시 모아 둔 변경이 있으면 바로 저장한다."""
+        if self._later.isActive():
+            self._later.stop()
+            self._save()
 
     def _current(self) -> SeatPreferences:
         items = [self.grades.item(i) for i in range(self.grades.count())]

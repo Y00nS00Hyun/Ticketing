@@ -1,6 +1,7 @@
 """메인 창: 화면 전환, 알림 줄, 긴급 중단, 이어서 기다리기, 닫기."""
 
 import datetime as dt
+from contextlib import closing
 
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
@@ -13,6 +14,7 @@ from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.events import AlertKind, AlertRaised
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.gui.main_window import STOP_SHORTCUT
+from ticket_assistant.models import NotificationPreferences
 
 
 def test_every_page_opens_from_the_list(desk):
@@ -22,19 +24,21 @@ def test_every_page_opens_from_the_list(desk):
         assert page.isVisible()
 
 
-def test_nothing_is_cut_off_in_the_smallest_window(desk, qapp):
-    """1920x1080 화면을 150%로 쓰면 창이 이만큼 작아진다."""
-    desk.plan(product_name="아주 긴 이름의 겨울 오케스트라 갈라 콘서트 둘째 날 저녁 공연")
-    desk.window.resize(desk.window.minimumSize())
-    for name, (_, page) in desk.window.pages.items():
-        desk.window.go_to(name)
-        qapp.processEvents()
-        window_part = page.content.parentWidget()
-        assert page.content.minimumSizeHint().width() <= window_part.width(), name
-        for widget in page.findChildren(QPushButton):
-            if widget.isVisible():
-                assert widget.width() >= widget.sizeHint().width(), (name, widget.text())
-                assert widget.height() >= widget.sizeHint().height(), (name, widget.text())
+def test_nothing_is_cut_off_in_the_smallest_window(tmp_path, qapp):
+    """1920x1080 화면을 150%로 쓰면 창이 이만큼 작아진다. 이름과 폴더 경로가 길어도 넓어지지 않는다."""
+    folder = tmp_path / "아주 긴 이름을 가진 폴더 안에 다시 들어 있는 또 다른 자료 폴더"
+    with closing(Desk(folder)) as desk:
+        desk.plan(product_name="아주 긴 이름의 겨울 오케스트라 갈라 콘서트 둘째 날 저녁 공연")
+        desk.window.resize(desk.window.minimumSize())
+        for name, (_, page) in desk.window.pages.items():
+            desk.window.go_to(name)
+            qapp.processEvents()
+            window_part = page.content.parentWidget()
+            assert page.content.minimumSizeHint().width() <= window_part.width(), name
+            for widget in page.findChildren(QPushButton):
+                if widget.isVisible():
+                    assert widget.width() >= widget.sizeHint().width(), (name, widget.text())
+                    assert widget.height() >= widget.sizeHint().height(), (name, widget.text())
 
 
 def test_scrolling_past_a_field_does_not_change_it(desk, qapp):
@@ -88,6 +92,37 @@ def test_quiet_alert_makes_no_sound(desk):
     desk.tell(alert)
     assert desk.window.notice.isVisible()
     assert desk.sounds.played == []
+
+
+@pytest.mark.parametrize(
+    ("device", "sound", "warned"), [(False, True, True), (False, False, False), (True, True, False)]
+)
+def test_missing_speaker_is_told_when_the_wait_starts(desk, device, sound, warned):
+    desk.sounds.device = device
+    plan = desk.plan(notification_preferences=NotificationPreferences(sound=sound))
+    desk.move(plan, State.INITIALIZING)
+    assert ("알림음이 나지 않습니다" in desk.window.notice.text) is warned
+
+
+class FakeTray:
+    """작업 표시줄 옆의 아이콘. offscreen에는 없어서 대신 쓴다."""
+
+    def __init__(self) -> None:
+        self.shown: list[tuple[str, str]] = []
+
+    def showMessage(self, title, message, _icon, _milliseconds) -> None:
+        self.shown.append((title, message))
+
+    def hide(self) -> None:
+        pass
+
+
+def test_desktop_alert_is_shown_only_when_wanted(desk):
+    desk.window.tray = tray = FakeTray()
+    plan = desk.plan()
+    desk.tell(AlertRaised(plan.id, AlertKind.BEFORE_OPEN, "1분 남았습니다", "준비해 주세요."))
+    desk.tell(AlertRaised(plan.id, AlertKind.OPENED, "열렸습니다", "", desktop=False))
+    assert tray.shown == [("1분 남았습니다", "준비해 주세요.")]
 
 
 def test_old_notice_goes_away_when_the_plan_moves_on(desk):

@@ -302,6 +302,7 @@ class Table(_EmptyText, QTableWidget):
 
     def __init__(self, name: str, headers: Sequence[str], stretch: int, empty: str = "") -> None:
         super().__init__(0, len(headers))
+        self._content: tuple = ()
         self.empty_text = empty
         self.setAccessibleName(name)
         self.setHorizontalHeaderLabels(list(headers))
@@ -320,8 +321,15 @@ class Table(_EmptyText, QTableWidget):
 
     def fill(self, rows: Sequence[Sequence[str]], keys: Sequence[str] | None = None) -> None:
         """표를 새로 채운다. keys를 주면 고르고 있던 줄을 유지한다."""
+        content = ([tuple(values) for values in rows], list(keys or ()))
+        if content != self._content:
+            self._content = content
+            self._rebuild(rows, keys)
+        self.itemSelectionChanged.emit()
+
+    def _rebuild(self, rows: Sequence[Sequence[str]], keys: Sequence[str] | None) -> None:
         chosen = self.chosen_key()
-        self.blockSignals(True)
+        blocked = self.blockSignals(True)
         self.setRowCount(len(rows))
         for r, values in enumerate(rows):
             for c, value in enumerate(values):
@@ -331,8 +339,7 @@ class Table(_EmptyText, QTableWidget):
         self.clearSelection()
         if keys is not None and chosen in keys:
             self.selectRow(keys.index(chosen))
-        self.blockSignals(False)
-        self.itemSelectionChanged.emit()
+        self.blockSignals(blocked)
 
     def chosen_key(self) -> str:
         rows = self.selectionModel().selectedRows() if self.selectionModel() else []

@@ -46,12 +46,14 @@ class SeatAnalyzer(QObject):
         super().__init__(parent)
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="seat-analysis")
         self._latest = 0
+        self._closed = False
         self._image: np.ndarray | None = None
         self._map: SeatMap | None = None
         self._map_key: object = None
         self._done.connect(self._finish, Qt.ConnectionType.QueuedConnection)
 
     def close(self) -> None:
+        self._closed = True
         self._pool.shutdown(wait=False, cancel_futures=True)
 
     def analyse(
@@ -62,6 +64,8 @@ class SeatAnalyzer(QObject):
         party_size: int,
     ) -> None:
         """source가 None이면 지금 이미지를 조건만 바꿔 다시 본다."""
+        if self._closed:
+            return
         self._latest += 1
         ticket = self._latest
         self.busy_changed.emit(True)

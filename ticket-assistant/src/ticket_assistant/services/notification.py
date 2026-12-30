@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import math
 import struct
@@ -51,6 +52,10 @@ class SoundPlayer:
         if not path.exists():
             write_melody(path, _MELODIES[kind])
         return path
+
+    def has_output(self) -> bool:
+        """스피커나 이어폰이 있는지. 없어도 재생 요청은 성공하므로 따로 물어야 안다."""
+        return sys.platform == "win32" and ctypes.windll.winmm.waveOutGetNumDevs() > 0
 
     def play(self, kind: AlertKind) -> bool:
         if sys.platform != "win32":

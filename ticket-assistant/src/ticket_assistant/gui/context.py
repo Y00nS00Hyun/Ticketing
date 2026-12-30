@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from ticket_assistant.config.paths import AppPaths
 from ticket_assistant.config.settings import AppSettings
@@ -55,6 +55,8 @@ class AppContext(QObject):
     status_changed = Signal(str)
     """진행 상황이 바뀐 예약의 id"""
     settings_changed = Signal()
+    seat_target_leaving = Signal()
+    """좌석 선호를 볼 예약이 바뀌기 직전. 아직 저장하지 않은 변경은 이때 저장한다."""
     seat_target_changed = Signal()
     history_changed = Signal()
     notice = Signal(str, str)
@@ -79,6 +81,11 @@ class AppContext(QObject):
         self.seat_target = ""
         """좌석 선호를 볼 예약의 id. 비어 있으면 기본값."""
         self._live: dict[str, LiveStatus] = {}
+        # 사건이 한꺼번에 몰려도 화면은 한 번만 다시 그린다.
+        self._changed: set[str] = set()
+        self._announcer = QTimer(self)
+        self._announcer.setSingleShot(True)
+        self._announcer.timeout.connect(self._announce)
 
     # 예약 -------------------------------------------------------------------
 
@@ -127,6 +134,7 @@ class AppContext(QObject):
 
     def set_seat_target(self, plan_id: str) -> None:
         if plan_id != self.seat_target:
+            self.seat_target_leaving.emit()
             self.seat_target = plan_id
             self.seat_target_changed.emit()
 
@@ -138,11 +146,10 @@ class AppContext(QObject):
         return plan.seat_preferences, plan.party_size
 
     def save_seat_preferences(self, preferences: SeatPreferences, party_size: int) -> None:
-        plan = self.plan(self.seat_target)
-        if plan is None:
-            self.save_settings(seat_preferences=preferences, party_size=party_size)
-        else:
-            changes = {"seat_preferences": preferences, "party_size": party_size}
+        changes = {"seat_preferences": preferences, "party_size": party_size}
+        if not self.seat_target:
+            self.save_settings(**changes)
+        elif plan := self.plan(self.seat_target):
             self.save_plan(plan.model_copy(update=changes))
         self.seat_target_changed.emit()
 
@@ -180,4 +187,10 @@ class AppContext(QObject):
                 self.history_changed.emit()
             case _:
                 return
-        self.status_changed.emit(plan_id)
+        self._changed.add(plan_id)
+        self._announcer.start()
+
+    def _announce(self) -> None:
+        changed, self._changed = self._changed, set()
+        for plan_id in changed:
+            self.status_changed.emit(plan_id)
