@@ -6,12 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from ticket_assistant.adapters.registry import default_registry
 from ticket_assistant.browser.manager import BrowserOptions
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "src" / "ticket_assistant"
 APP_FILES = sorted(APP.rglob("*.py"))
-SITE_WORDS = ("melon", "ticketlink", "keyescape", "naver")
+SITE_WORDS = {"melon", "ticketlink", "keyescape", "naver"}
 
 # 페이지를 대신 조작하는 Playwright 함수들
 INPUT_CALLS = {
@@ -79,11 +80,15 @@ def test_app_does_not_depend_on_the_autopilot(path):
     assert "autopilot" not in path.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("folder", ["core", "browser", "vision", "config", "models"])
-def test_common_engine_knows_no_specific_site(folder):
-    for path in (APP / folder).rglob("*.py"):
-        text = path.read_text(encoding="utf-8").lower()
-        assert not [word for word in SITE_WORDS if word in text], path
+def test_only_adapters_know_specific_sites():
+    """예약처를 새로 더하면 그 이름과 주소도 저절로 검사한다."""
+    sites = [adapter for adapter in default_registry() if adapter.hosts]
+    names = {name for site in sites for name in (site.id, site.display_name, *site.hosts)}
+    assert {"멜론티켓", "keyescape.com"} <= names
+    for path in APP_FILES:
+        if path.relative_to(APP).parts[0] != "adapters":
+            text = path.read_text(encoding="utf-8").lower()
+            assert not [word for word in names | SITE_WORDS if word in text], path
 
 
 def test_no_stealth_or_captcha_solving_tools():

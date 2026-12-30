@@ -13,7 +13,12 @@ from typing import ClassVar
 from urllib.parse import urlsplit
 
 from ticket_assistant.core.policy import Capability, PolicyStatus, ProviderPolicy, is_loopback_url
-from ticket_assistant.models import ReservationPlan, ReservationType, SlotAvailability
+from ticket_assistant.models import (
+    OpeningRule,
+    ReservationPlan,
+    ReservationType,
+    SlotAvailability,
+)
 
 
 class PageKind(StrEnum):
@@ -111,6 +116,8 @@ class ProviderAdapter(ABC):
     needs_login: ClassVar[bool] = True
     wants_text: ClassVar[bool] = False
     probes: ClassVar[tuple[Probe, ...]] = ()
+    opening_rules: ClassVar[tuple[OpeningRule, ...]] = ()
+    """공식 페이지에서 옮긴 지점별 오픈 시각. 처음 한 번 저장소에 넣고, 그 뒤로는 사용자가 고친다."""
 
     def __init__(self) -> None:
         automation = self.policy.status(Capability.LOCAL_AUTOMATION)

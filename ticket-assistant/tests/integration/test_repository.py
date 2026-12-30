@@ -5,9 +5,10 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from tests.support import NOON, make_plan
+from ticket_assistant.adapters.keyescape import OPEN_TIMES
 from ticket_assistant.config.settings import AppSettings, BrowserKind, ProviderSettings
 from ticket_assistant.models import HistoryEntry, HistoryStep, OpeningRule, ReservationPreset
-from ticket_assistant.services.opening_rules import KEYESCAPE_OPEN_TIMES, seed_opening_rules
+from ticket_assistant.services.opening_rules import seed_opening_rules
 from ticket_assistant.services.repository import DatabaseVersionError, Repository
 
 
@@ -94,7 +95,7 @@ def test_settings_round_trip_and_defaults(repository):
 def test_opening_rules_are_seeded_once_and_user_edits_survive(repository):
     seed_opening_rules(repository)
     rules = {r.branch: r for r in repository.opening_rules("keyescape")}
-    assert set(rules) == set(KEYESCAPE_OPEN_TIMES)
+    assert set(rules) == set(OPEN_TIMES)
     assert rules["홍대점"].open_time == dt.time(20)
     assert rules["홍대점"].days_before is None
 
