@@ -24,6 +24,7 @@ dev-mode-dirs = ["src", "."]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ticket_assistant", "mock_server"]
+exclude = ["mock_server/autopilot.py"] # 자동으로 예매하는 시험용 코드는 배포하지 않는다
 
 [tool.ruff]
 target-version = "py312"
@@ -42,7 +43,7 @@ ignore = [
 pycodestyle.max-line-length = 120 # 한글은 두 칸으로 계산된다
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106", "S310", "S311"]
+"tests/**" = ["S101", "S105", "S106", "S310", "S311", "S603"]
 "mock_server/**" = ["S311"] # 모의 데이터용 난수이며 보안 용도가 아니다
 
 [tool.pyright]
@@ -57,10 +58,10 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 # 멈춘 시험은 어디서 멈췄는지 남기고 끝낸다.
-faulthandler_timeout = 60
+faulthandler_timeout = 120
 faulthandler_exit_on_timeout = true
 filterwarnings = [
-    # Playwright가 Windows에서 드라이버 프로세스의 파이프를 닫지 않고 끝내서 나는 경고다.
+    # 브라우저가 늦게 닫혀 뒷정리를 드라이버에 맡기고 끝낼 때 asyncio가 내는 경고다.
     "ignore:Exception ignored in.*(_ProactorBasePipeTransport|BaseSubprocessTransport):pytest.PytestUnraisableExceptionWarning",
 ]
 markers = [

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import subprocess
@@ -37,6 +38,9 @@ logger = logging.getLogger(__name__)
 
 NAVIGATION_TIMEOUT_MS = 30_000
 CLOSE_TIMEOUT = 5.0
+"""브라우저가 스스로 닫히기를 기다리는 시간(초). 넘으면 강제로 끝낸다."""
+FORCE_TIMEOUT = 3.0
+"""강제로 끝나기를 기다리는 시간(초). 넘으면 뒷정리를 드라이버에 맡기고 넘어간다."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +97,9 @@ class BrowserManager:
         self._options = options
         self._bus = bus
         self._playwright: Playwright | None = None
+        self._driver: asyncio.subprocess.Process | None = None
+        """Playwright가 띄운 드라이버. 브라우저는 이 프로세스 아래에서 돈다."""
+        self._driver_watch: asyncio.Task[None] | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._sessions: dict[str, SessionTabs] = {}
@@ -101,6 +108,7 @@ class BrowserManager:
         self._closed = False
         self._lost_callbacks: list[Callable[[], None]] = []
         self._status_task: asyncio.Task[None] | None = None
+        self._status_stale = False
 
     @property
     def running(self) -> bool:
@@ -145,8 +153,25 @@ class BrowserManager:
         if self._closed:
             raise BrowserUnavailableError("앱을 종료하는 중입니다.")
         if self._playwright is None:
-            self._playwright = await async_playwright().start()
+            starter = async_playwright()
+            self._playwright = await starter.start()
+            # 버전을 고정한 Playwright의 내부 값이다. 드라이버가 죽은 것을 알 다른 방법이 없다.
+            self._driver = starter._client._transport._proc
+            self._driver_watch = asyncio.ensure_future(
+                self._watch_driver(self._playwright, self._driver)
+            )
         return self._playwright
+
+    async def _watch_driver(
+        self, playwright: Playwright, process: asyncio.subprocess.Process
+    ) -> None:
+        """드라이버가 혼자 죽으면 브라우저를 잃은 것으로 보고, 다음에 새로 켜게 한다."""
+        await process.wait()
+        if playwright is self._playwright and not self._stopping:
+            logger.warning("브라우저 드라이버가 예기치 않게 끝났습니다.")
+            self._playwright = None
+            if self._context is not None:
+                self._handle_lost(self._context)
 
     async def _launch(self) -> BrowserContext:
         chromium = (await self._ensure_driver()).chromium
@@ -278,14 +303,21 @@ class BrowserManager:
     # 상태 -----------------------------------------------------------------
 
     def _refresh_status(self) -> None:
+        self._status_stale = True
         if self._status_task is None or self._status_task.done():
             self._status_task = asyncio.ensure_future(self._publish_status())
 
     async def _publish_status(self) -> None:
-        await asyncio.sleep(0.05)
-        context = self._context
-        if context is None:
-            return
+        # 제목을 모으는 사이에 또 바뀌었으면 한 번 더 모은다.
+        while self._status_stale:
+            await asyncio.sleep(0.05)
+            self._status_stale = False
+            if (context := self._context) is not None:
+                tabs = await self._read_tabs(context)
+                if context is self._context:
+                    self._bus.publish(BrowserStatusChanged(True, "실행 중", tabs))
+
+    async def _read_tabs(self, context: BrowserContext) -> tuple[TabInfo, ...]:
         owners = {page: tabs for tabs in self._sessions.values() for page in tabs.pages}
         infos = []
         for page in context.pages:
@@ -303,45 +335,45 @@ class BrowserManager:
                     active=tabs is not None and page is tabs.active,
                 )
             )
-        if context is self._context:
-            self._bus.publish(BrowserStatusChanged(True, "실행 중", tuple(infos)))
-
-    async def close_session(self, plan_id: str) -> None:
-        tabs = self._sessions.pop(plan_id, None)
-        for page in tabs.pages if tabs else ():
-            if not page.is_closed():
-                await page.close()
+        return tuple(infos)
 
     async def stop(self) -> None:
         """브라우저를 닫는다. 나중에 다시 켤 수 있다."""
+        self._stopping = True
         await self._one_at_a_time(self._shut)
         self._bus.publish(BrowserStatusChanged(False, "실행하지 않음"))
 
     async def close(self) -> None:
         """앱을 끝낼 때 한 번 부른다. 이 뒤로는 다시 켜지 않는다."""
         self._closed = True
-        await self.stop()
+        # 켜는 중이었으면 다 켜진 뒤에 닫게 되므로, 그 시간까지 합쳐 상한을 둔다.
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(CLOSE_TIMEOUT + FORCE_TIMEOUT + 1):
+                await self.stop()
 
     async def _shut(self) -> None:
-        self._stopping = True
         if self._status_task:
             self._status_task.cancel()
         try:
-            async with asyncio.timeout(CLOSE_TIMEOUT):
-                # 로그인을 남기는 프로필은 컨텍스트가 곧 브라우저다. 그 밖에는 브라우저를 바로 닫는다.
-                # 방금 탭을 만든 컨텍스트를 따로 닫으면 Chromium이 몇 초씩 멈출 때가 있다.
-                if target := self._browser or self._context:
-                    await target.close()
-        except (PlaywrightError, TimeoutError) as error:
-            logger.warning("브라우저가 바로 닫히지 않아 강제로 끝냅니다: %r", error)
+            # 로그인을 남기는 프로필은 컨텍스트가 곧 브라우저다. 그 밖에는 브라우저를 바로 닫는다.
+            # 방금 탭을 만든 컨텍스트를 따로 닫으면 Chromium이 몇 초씩 멈출 때가 있다.
+            if target := self._browser or self._context:
+                await asyncio.wait_for(target.close(), CLOSE_TIMEOUT)
+        except TimeoutError:
+            logger.warning("브라우저가 제때 닫히지 않아 강제로 끝냅니다.")
+        except PlaywrightError as error:
+            logger.warning("브라우저를 닫는 중 오류: %s", error)
         try:
-            # 드라이버가 끝나면 남아 있던 브라우저도 함께 끝난다.
+            # 드라이버는 남은 브라우저를 강제로 끝내고 임시 폴더를 지운 뒤 스스로 끝난다.
             if self._playwright is not None:
-                await self._playwright.stop()
+                await asyncio.wait_for(self._playwright.stop(), FORCE_TIMEOUT)
+        except TimeoutError:
+            # PC가 아주 바쁘면 강제로 끝낸 프로세스도 한참 뒤에 사라진다. 그때까지 기다리지 않는다.
+            logger.warning("브라우저를 끝내는 일이 늦어져 드라이버에 맡깁니다.")
         except PlaywrightError as error:
             logger.warning("브라우저 드라이버 종료 중 오류: %s", error)
         finally:
-            self._context = self._browser = self._playwright = None
+            self._context = self._browser = self._playwright = self._driver = None
             self._sessions.clear()
             self._stopping = False
 

@@ -8,7 +8,7 @@ import pytest
 from mock_server.autopilot import Autopilot
 from mock_server.scenario import Fault
 from tests.e2e.test_browser_manager import kill_browser_process
-from tests.support import until
+from tests.support import SLOW_EXIT, until
 from ticket_assistant.core.events import AlertKind, SessionFinished
 from ticket_assistant.core.session import UserCommand
 from ticket_assistant.core.state_machine import State
@@ -93,7 +93,7 @@ async def test_killed_browser_can_be_reopened_and_finished(stage):
     await window.pick_seats(["B-4-4"])
 
     await kill_browser_process(stage.browser)
-    await until(lambda: "브라우저가 닫혔습니다" in stage.alerts(plan, AlertKind.PROBLEM))
+    await until(lambda: "브라우저가 닫혔습니다" in stage.alerts(plan, AlertKind.PROBLEM), SLOW_EXIT)
     assert not stage.state(plan).terminal
 
     stage.send(plan, UserCommand.REOPEN_PAGE)

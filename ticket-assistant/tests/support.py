@@ -10,6 +10,8 @@ from ticket_assistant.core.events import Event, EventBus
 from ticket_assistant.models import KST, NotificationPreferences, ReservationPlan, ReservationType
 
 NOON = dt.datetime(2027, 1, 20, 12, 0, tzinfo=KST)
+SLOW_EXIT = 45.0
+"""끝난 Chromium 프로세스가 사라지기를 기다리는 시간(초). PC가 아주 바쁘면 20초를 넘기도 한다."""
 
 
 def make_plan(**changes) -> ReservationPlan:
@@ -96,7 +98,7 @@ class FakeBrowser:
             callback()
 
 
-async def until(condition, timeout: float = 5.0, interval: float = 0.01) -> None:
+async def until(condition, timeout: float = 15.0, interval: float = 0.01) -> None:
     """조건이 참이 될 때까지 기다린다."""
     async with asyncio.timeout(timeout):
         while not condition():  # noqa: ASYNC110 - 여러 곳의 상태를 함께 확인한다

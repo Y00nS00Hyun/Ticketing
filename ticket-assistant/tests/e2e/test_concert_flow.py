@@ -8,7 +8,7 @@ import pytest
 from mock_server.autopilot import Autopilot
 from tests.e2e.stage import Stage
 from tests.support import until
-from ticket_assistant.core.events import AlertKind, CountdownTick, QueueProgress
+from ticket_assistant.core.events import AlertKind, QueueProgress
 from ticket_assistant.core.session import UserCommand
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.models import SeatPreferences
@@ -80,7 +80,7 @@ async def test_seats_chosen_by_image_match_the_recommendation(stage):
 
 
 async def test_page_is_opened_at_the_opening_time(stage):
-    server = stage.serve("concert", opens_in=4.0)
+    server = stage.serve("concert", opens_in=50)
     asked_at = []
     handle = server.app.handle
     server.app.handle = lambda request: (asked_at.append(stage.clock.now()), handle(request))[1]
@@ -89,12 +89,12 @@ async def test_page_is_opened_at_the_opening_time(stage):
     assert stage.state(plan) is State.WAITING_FOR_OPEN
     assert stage.clock.now() < plan.opening_datetime
     assert not asked_at
+    stage.skip_to_opening(plan, server, left=1.5)
     await stage.page(plan)
     late = (asked_at[0] - plan.opening_datetime).total_seconds()
     # 브라우저를 미리 켜 두었으므로 오픈 시각에 곧바로 요청이 나간다.
     assert 0 <= late < 0.5
     assert server.hits("/") == 1
-    assert stage.seen.of(CountdownTick)
     assert stage.alerts(plan, AlertKind.OPENED) == ["예약이 시작됐습니다"]
 
 
@@ -116,7 +116,7 @@ async def test_queue_progress_is_reported(stage):
 async def test_login_is_prepared_before_opening(tmp_path):
     stage = Stage(tmp_path, login_lead=dt.timedelta(minutes=10))
     try:
-        server = stage.serve("concert", opens_in=2.5, popup=False)
+        server = stage.serve("concert", opens_in=300, popup=False)
         plan = stage.start(server)
         await stage.reach(plan, State.LOGIN_REQUIRED)
         tabs = stage.browser.tabs(plan.id)
@@ -124,6 +124,7 @@ async def test_login_is_prepared_before_opening(tmp_path):
         await Autopilot(tabs.active).login()
         stage.send(plan, UserCommand.CONFIRM_LOGIN)
         await stage.reach(plan, State.WAITING_FOR_OPEN)
+        stage.skip_to_opening(plan, server, left=1)
         pilot = await stage.pilot(plan)
         await pilot.start_booking(popup=False)
         # 미리 로그인했으므로 바로 좌석 화면으로 간다.

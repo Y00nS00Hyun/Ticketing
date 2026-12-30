@@ -81,6 +81,12 @@ class Stage:
         self.orchestrator.start(plan)
         return plan
 
+    def skip_to_opening(self, plan: ReservationPlan, server: MockServer, left: float) -> None:
+        """오픈이 left초 남은 때로 앱과 서버의 시계를 함께 옮긴다."""
+        skipped = (plan.opening_datetime - self.clock.now()).total_seconds() - left
+        self.clock.offset_seconds += skipped
+        server.app.started_at -= skipped
+
     # 관찰 -------------------------------------------------------------------
 
     def state(self, plan: ReservationPlan) -> State:
@@ -107,7 +113,7 @@ class Stage:
             if alert.plan_id == plan.id and kind in (None, alert.kind)
         ]
 
-    async def reach(self, plan: ReservationPlan, state: State, timeout: float = 10.0) -> None:
+    async def reach(self, plan: ReservationPlan, state: State, timeout: float = 15.0) -> None:
         try:
             await until(lambda: self.state(plan) is state, timeout)
         except TimeoutError:
