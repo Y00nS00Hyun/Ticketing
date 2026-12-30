@@ -55,17 +55,22 @@ def show(counts: Counter[str]) -> str:
     return ", ".join(f"{number} {word}" for word, number in counts.items())
 
 
-def find_folders() -> list[str]:
-    names = sorted({path.parent.name for path in TESTS.glob("*/test_*.py")})
-    return sorted(names, key=lambda name: SPLIT.index(name) if name in SPLIT else len(SPLIT))
+def find_folders() -> dict[str, list[Path]]:
+    """pytest가 찾는 시험 파일을 모두 모아 tests 아래 첫 폴더별로 나눈다."""
+    folders: dict[str, list[Path]] = {}
+    for path in sorted(TESTS.rglob("*.py")):
+        if path.name.startswith("test_") or path.name.endswith("_test.py"):
+            parts = path.relative_to(TESTS).parts
+            folders.setdefault(parts[0] if len(parts) > 1 else TESTS.name, []).append(path)
+    order = sorted(folders, key=lambda name: SPLIT.index(name) if name in SPLIT else len(SPLIT))
+    return {name: folders[name] for name in order}
 
 
-def plan(folders: list[str]) -> tuple[list[Job], list[Job]]:
-    """(함께 돌릴 묶음, 혼자 돌릴 묶음). 새 시험 파일이 빠지지 않도록 폴더를 직접 읽는다."""
+def plan(folders: dict[str, list[Path]]) -> tuple[list[Job], list[Job]]:
+    """(함께 돌릴 묶음, 혼자 돌릴 묶음)"""
     together, alone = [], []
-    for folder in folders:
-        found = sorted((TESTS / folder).glob("test_*.py"))
-        files = {f"{folder}/{path.name}": path for path in found}
+    for folder, found in folders.items():
+        files = {path.relative_to(TESTS).as_posix(): path for path in found}
         alone += [Job(name, (files.pop(name),)) for name in ALONE if name in files]
         if folder in SPLIT:
             together += [Job(name, (path,)) for name, path in files.items()]
@@ -102,8 +107,9 @@ def run(job: Job, workspace: Path) -> Result:
 
 
 def main() -> int:
-    if isinstance(sys.stdout, io.TextIOWrapper):
-        sys.stdout.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
     folders = find_folders()
     parser = argparse.ArgumentParser(description="시험을 묶음으로 나눠 동시에 돌린다")
     parser.add_argument("folders", nargs="*", metavar="폴더", help=", ".join(folders))
@@ -127,13 +133,19 @@ def main() -> int:
             f"{mark} {result.seconds:6.1f}초  {result.job.name}  {show(result.counts)}", flush=True
         )
 
-    together, alone = plan([name for name in folders if not args.folders or name in args.folders])
+    chosen = args.folders or folders
+    together, alone = plan({name: files for name, files in folders.items() if name in chosen})
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="tests-", ignore_cleanup_errors=True) as name:
         workspace = Path(name)
         with ThreadPoolExecutor(args.jobs) as pool:
-            for work in as_completed([pool.submit(run, job, workspace) for job in together]):
-                finish(work.result())
+            try:
+                for work in as_completed([pool.submit(run, job, workspace) for job in together]):
+                    finish(work.result())
+            except BaseException:
+                # Ctrl+C를 눌러도, 그냥 두면 with를 나가기 전에 남은 묶음까지 모두 돌린다.
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
         for job in alone:
             finish(run(job, workspace))
 
