@@ -16,7 +16,6 @@ from ticket_assistant.services.repository import Repository
 OPENED = "창이 열렸습니다"
 # 인터넷에 시각을 묻지 않고, 오류 창은 글만 내보내고, 창이 열리면 잠시 뒤 스스로 닫는다.
 SCRIPT = f"""
-import os
 import sys
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox
@@ -29,7 +28,6 @@ resume_waiting = MainWindow.resume_waiting
 def resume_then_close(window):
     resume_waiting(window)
     print("{OPENED}")
-    print("임시 폴더:", os.environ["TEMP"])
     QTimer.singleShot(500, window.quit)
 
 MainWindow.resume_waiting = resume_then_close
@@ -94,18 +92,6 @@ def test_data_that_cannot_be_read_is_explained(tmp_path, damage):
     assert result.returncode == 1
     assert "저장된 자료를 열지 못했습니다" in result.stdout
     assert str(tmp_path) in result.stdout
-
-
-def test_login_left_behind_by_a_crash_is_erased(tmp_path):
-    folder = AppPaths(tmp_path).temporary
-    cookies = folder / "playwright_chromiumdev_profile-1" / "Default" / "Network" / "Cookies"
-    cookies.parent.mkdir(parents=True)
-    cookies.write_bytes(b"cookie")
-    result = launch(tmp_path)
-    assert result.returncode == 0
-    assert list(folder.iterdir()) == []
-    # 브라우저는 앞으로도 이 폴더에 임시 프로필을 만든다.
-    assert f"임시 폴더: {folder}" in result.stdout
 
 
 def test_app_that_cannot_start_says_so(tmp_path):

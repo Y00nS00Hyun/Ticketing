@@ -36,10 +36,6 @@ class AppPaths:
         return self.root / "browser-profile"
 
     @property
-    def temporary(self) -> Path:
-        return self.root / "temp"
-
-    @property
     def sounds(self) -> Path:
         return self.root / "sounds"
 
