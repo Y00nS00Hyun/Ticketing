@@ -39,6 +39,7 @@ def test_remaining_time(seconds, shown, qapp):
 def test_conditions_are_visible_next_to_the_countdown(desk):
     desk.plan(
         reservation_date=dt.date(2027, 1, 27),
+        alternative_dates=[dt.date(2027, 2, 3), dt.date(2027, 1, 28)],
         preferred_time_slots=[dt.time(19), dt.time(17, 30)],
         alternative_time_slots=[dt.time(20, 30)],
         party_size=4,
@@ -46,6 +47,7 @@ def test_conditions_are_visible_next_to_the_countdown(desk):
     )
     assert desk.window.dashboard.board._conditions.text().split("\n") == [
         "이용일 1월 27일 (수)",
+        "대체 날짜 2월 3일 (수), 1월 28일 (목)",
         "희망 19:00, 17:30",
         "대체 20:30",
         "인원 4명, 1인 30,000원까지",
@@ -128,6 +130,26 @@ def test_stages_already_passed_stay_marked(desk):
     desk.move(plan, State.STOPPED)
     # 멈춘 뒤에도 어디까지 갔는지 보인다.
     assert track.accessibleName() == "진행 단계 좌석 선택"
+
+
+@pytest.mark.parametrize(
+    ("kind", "step"),
+    [
+        (ReservationType.SEAT_BASED, "좌석 선택"),
+        (ReservationType.TIME_SLOT_BASED, "시간 선택"),
+        (ReservationType.CAPACITY_BASED, "시간 선택"),
+        (ReservationType.DATE_BASED, "날짜 선택"),
+    ],
+)
+def test_every_reservation_type_can_be_followed_to_the_end(desk, kind, step):
+    plan = desk.plan(reservation_type=kind)
+    board = desk.window.dashboard.board
+    for state in (State.INITIALIZING, State.WAITING_FOR_OPEN, State.USER_SELECTION):
+        desk.move(plan, state)
+    assert board._track.accessibleName() == f"진행 단계 {step}"
+    desk.move(plan, State.USER_CONFIRMATION)
+    desk.move(plan, State.COMPLETED)
+    assert board._track.accessibleName() == "진행 단계 완료"
 
 
 def test_guidance_is_shown_in_large_text(desk):

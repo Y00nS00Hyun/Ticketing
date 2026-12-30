@@ -61,8 +61,11 @@ _STEP_OF = {
 }
 
 
+_CHOICES = {ReservationType.SEAT_BASED: "좌석 선택", ReservationType.DATE_BASED: "날짜 선택"}
+
+
 def steps_for(kind: ReservationType) -> tuple[str, ...]:
-    choice = "좌석 선택" if kind is ReservationType.SEAT_BASED else "시간 선택"
+    choice = _CHOICES.get(kind, "시간 선택")
     return ("로그인", "오픈 대기", "대기열", "보안 인증", choice, "최종 확인", "완료")
 
 
