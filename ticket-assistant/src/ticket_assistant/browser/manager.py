@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Coroutine
@@ -88,6 +88,16 @@ def _keep_open(_: Dialog) -> None:
 def _retry_after(response: Response) -> float | None:
     value = response.headers.get("retry-after", "")
     return float(value) if value.isdigit() else None
+
+
+def _erase_login(profile_dir: Path) -> None:
+    if not profile_dir.exists():
+        return
+    shutil.rmtree(profile_dir, ignore_errors=True)
+    if profile_dir.exists():
+        logger.warning("남겨 둔 로그인 정보를 다 지우지 못했습니다. 다음에 다시 지웁니다.")
+    else:
+        logger.info("남겨 둔 로그인 정보를 지웠습니다.")
 
 
 class BrowserManager:
@@ -346,10 +356,24 @@ class BrowserManager:
     async def close(self) -> None:
         """앱을 끝낼 때 한 번 부른다. 이 뒤로는 다시 켜지 않는다."""
         self._closed = True
-        # 켜는 중이었으면 다 켜진 뒤에 닫게 되므로, 그 시간까지 합쳐 상한을 둔다.
-        with contextlib.suppress(TimeoutError):
+        try:
+            # 켜는 중이었으면 다 켜진 뒤에 닫게 되므로, 그 시간까지 합쳐 상한을 둔다.
             async with asyncio.timeout(CLOSE_TIMEOUT + FORCE_TIMEOUT + 1):
                 await self.stop()
+        except TimeoutError:
+            # 드라이버는 입력이 끊기면 켜던 브라우저까지 정리하고 스스로 끝난다.
+            if self._driver is not None:
+                self._driver.stdin.close()
+
+    async def forget_login(self, profile_dir: Path) -> None:
+        """남겨 둔 로그인 정보를 지운다. 브라우저가 떠 있거나 켜지는 중이면 쓰고 있을 수 있어 그냥 둔다."""
+
+        async def clear() -> None:
+            if self._context is None:
+                await asyncio.to_thread(_erase_login, profile_dir)
+
+        if not self._lock.locked():
+            await self._one_at_a_time(clear)
 
     async def _shut(self) -> None:
         if self._status_task:
@@ -364,7 +388,7 @@ class BrowserManager:
         except PlaywrightError as error:
             logger.warning("브라우저를 닫는 중 오류: %s", error)
         try:
-            # 드라이버는 남은 브라우저를 강제로 끝내고 임시 폴더를 지운 뒤 스스로 끝난다.
+            # 드라이버는 남은 브라우저를 강제로 끝낸 뒤 스스로 끝난다.
             if self._playwright is not None:
                 await asyncio.wait_for(self._playwright.stop(), FORCE_TIMEOUT)
         except TimeoutError:

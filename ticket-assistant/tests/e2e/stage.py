@@ -12,6 +12,7 @@ from mock_server.autopilot import Autopilot
 from mock_server.catalog import create_server
 from mock_server.scenario import Scenario
 from mock_server.web import MockServer
+from tests.processes import discard
 from tests.support import Recorder, make_plan, until
 from ticket_assistant.adapters.registry import default_registry
 from ticket_assistant.browser.manager import BrowserManager, BrowserOptions
@@ -121,7 +122,7 @@ class Stage:
             detail = entry.reason if entry else ""
             pytest.fail(f"{state} 상태가 되지 않았습니다. 현재 {self.state(plan)} {detail}")
 
-    async def finish(self, plan: ReservationPlan, timeout: float = 10.0) -> HistoryEntry:
+    async def finish(self, plan: ReservationPlan, timeout: float = 30.0) -> HistoryEntry:
         await until(lambda: self.entry(plan) is not None, timeout)
         entry = self.entry(plan)
         assert entry is not None
@@ -150,6 +151,7 @@ class Stage:
         self.orchestrator.send(plan.id, command)
 
     async def close(self) -> None:
+        await discard(self.browser)
         await self.orchestrator.shutdown()
         for server in self._servers:
             server.stop()

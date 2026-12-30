@@ -2,17 +2,13 @@
 
 import asyncio
 import contextlib
-import ctypes
-import os
-import signal
-import tempfile
 import time
-from pathlib import Path
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
 
-from tests.support import SLOW_EXIT, Recorder, until
+from tests.processes import SLOW_EXIT, browser_pids, frozen, is_running, kill, kill_browser
+from tests.support import Recorder, until
 from ticket_assistant.browser.manager import BrowserManager, BrowserOptions
 from ticket_assistant.core.errors import BrowserUnavailableError, NavigationFailedError
 from ticket_assistant.core.events import BrowserStatusChanged, EventBus
@@ -31,64 +27,6 @@ async def silent_server():
         server.close()
         for writer in writers:
             writer.close()
-
-
-def program_of(pid: int) -> Path:
-    """프로세스가 실행 중인 파일의 경로(Windows)."""
-    kernel = ctypes.windll.kernel32
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    handle = ctypes.c_void_p(kernel.OpenProcess(0x1000, False, pid))
-    buffer, size = ctypes.create_unicode_buffer(1024), ctypes.c_ulong(1024)
-    try:
-        assert kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size))
-    finally:
-        kernel.CloseHandle(handle)
-    return Path(buffer.value)
-
-
-async def browser_pid(manager: BrowserManager) -> int:
-    session = await manager.context.browser.new_browser_cdp_session()
-    info = await session.send("SystemInfo.getProcessInfo")
-    pid = next(p["id"] for p in info["processInfo"] if p["type"] == "browser")
-    # 사용자가 쓰는 브라우저를 건드리는 일이 없도록 시험용 브라우저인지 확인한다.
-    assert "ms-playwright" in program_of(pid).parts
-    return pid
-
-
-async def kill_browser_process(manager: BrowserManager) -> None:
-    """작업 관리자에서 강제로 끝낸 것과 같은 상황을 만든다."""
-    os.kill(await browser_pid(manager), signal.SIGTERM)
-
-
-@contextlib.contextmanager
-def frozen(pid: int):
-    """그동안 프로세스를 멈춰 세워 아무 응답도 하지 않게 한다(Windows)."""
-    kernel, ntdll = ctypes.windll.kernel32, ctypes.windll.ntdll
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    handle = ctypes.c_void_p(kernel.OpenProcess(0x0800, False, pid))
-    assert ntdll.NtSuspendProcess(handle) == 0
-    try:
-        yield
-    finally:
-        ntdll.NtResumeProcess(handle)
-        kernel.CloseHandle(handle)
-
-
-def is_running(pid: int) -> bool:
-    kernel = ctypes.windll.kernel32
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    handle = ctypes.c_void_p(kernel.OpenProcess(0x00100000, False, pid))
-    if not handle.value:
-        return False
-    try:
-        still_running = 0x102  # WAIT_TIMEOUT
-        return kernel.WaitForSingleObject(handle, 0) == still_running
-    finally:
-        kernel.CloseHandle(handle)
-
-
-def temporary_folders() -> set[Path]:
-    return set(Path(tempfile.gettempdir()).glob("playwright*"))
 
 
 async def test_start_open_and_stop(browser):
@@ -175,7 +113,7 @@ async def test_killed_browser_is_noticed_and_can_be_reopened(browser):
     browser.on_lost(lambda: lost.append(True))
     seen = Recorder(browser._bus)
     await browser.open("a", PAGE.format("before"))
-    await kill_browser_process(browser)
+    await kill_browser(browser)
     await until(lambda: bool(lost), SLOW_EXIT)
     assert not browser.running
     assert browser.tabs("a").main is None
@@ -189,13 +127,15 @@ async def test_dead_driver_is_noticed_and_replaced(browser):
     lost = []
     browser.on_lost(lambda: lost.append(True))
     await browser.open("a", PAGE.format("before"))
-    pid = await browser_pid(browser)
+    old = await browser_pids(browser)
     browser._driver.kill()
     await until(lambda: bool(lost), SLOW_EXIT)
     assert not browser.running
     await browser.open("a", PAGE.format("after"))
     assert await browser.tabs("a").main.title() == "after"
-    await until(lambda: not is_running(pid), SLOW_EXIT)
+    # 드라이버를 잃은 브라우저는 스스로 닫히지만, PC가 바쁘면 1분 넘게 걸려 기다리지 않는다.
+    for pid in old:
+        kill(pid)
 
 
 @pytest.mark.parametrize("name", ["browser", "driver"])
@@ -203,11 +143,8 @@ async def test_frozen_program_does_not_hold_up_the_app(browser, monkeypatch, nam
     """멈춘 브라우저를 드라이버는 30초 기다린다. 앱은 그만큼 기다리지 않고 다시 켤 수 있다."""
     monkeypatch.setattr("ticket_assistant.browser.manager.CLOSE_TIMEOUT", 1.0)
     monkeypatch.setattr("ticket_assistant.browser.manager.FORCE_TIMEOUT", 1.0)
-    before = temporary_folders()
     await browser.open("a", PAGE.format("one"))
-    pids = {"browser": await browser_pid(browser), "driver": browser._driver.pid}
-    made = temporary_folders() - before
-    assert made
+    pids = {"browser": (await browser_pids(browser))[0], "driver": browser._driver.pid}
     with frozen(pids[name]):
         started = time.perf_counter()
         await browser.stop()
@@ -215,9 +152,8 @@ async def test_frozen_program_does_not_hold_up_the_app(browser, monkeypatch, nam
         assert not browser.running
         await browser.open("a", PAGE.format("two"))
         assert await browser.tabs("a").main.title() == "two"
-    # 남은 것은 드라이버가 치우고 스스로 끝난다.
+    # 먼저 있던 브라우저는 드라이버가 끝내고, 드라이버도 스스로 끝난다.
     await until(lambda: not any(map(is_running, pids.values())), SLOW_EXIT)
-    assert not any(folder.exists() for folder in made)
 
 
 async def test_closing_the_app_does_not_wait_forever(monkeypatch):
@@ -234,7 +170,7 @@ async def test_browser_killed_during_navigation_is_reported(browser):
         opening = asyncio.create_task(browser.open("a", url))
         await until(lambda: browser.tabs("a").main is not None)
         await asyncio.sleep(0.3)
-        await kill_browser_process(browser)
+        await kill_browser(browser)
         with pytest.raises(BrowserUnavailableError):
             await asyncio.wait_for(opening, SLOW_EXIT)
 

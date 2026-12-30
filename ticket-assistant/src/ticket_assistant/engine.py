@@ -50,7 +50,7 @@ class Engine:
         self._open_external = open_external
         self._overrides = session_overrides
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._ready = threading.Event()
+        self._ready: Future[None] = Future()
         self._thread = threading.Thread(target=self._run, name="engine", daemon=True)
         self.browser: BrowserManager
         self.orchestrator: Orchestrator
@@ -64,11 +64,17 @@ class Engine:
         )
 
     def start(self) -> None:
+        """스레드를 띄우고 준비될 때까지 기다린다. 준비하다 난 오류는 여기서 낸다."""
         self._thread.start()
-        self._ready.wait()
+        self._ready.result()
 
     def _run(self) -> None:
-        asyncio.run(self._main())
+        try:
+            asyncio.run(self._main())
+        except Exception as error:
+            if self._ready.done():
+                raise
+            self._ready.set_exception(error)
 
     async def _main(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -84,9 +90,16 @@ class Engine:
             self._open_external,
             self._overrides,
         )
-        self._ready.set()
+        self._ready.set_result(None)
+        await self._forget_login()
         await self._stop.wait()
         await self.orchestrator.shutdown()
+        await self._forget_login()
+
+    async def _forget_login(self) -> None:
+        """로그인을 남기지 않는 설정이면 전에 남긴 것도 지운다. 브라우저가 닫혀 있을 때만 지워진다."""
+        if not self._settings.keep_login:
+            await self.browser.forget_login(self._paths.browser_profile)
 
     def submit[T](self, coroutine: Coroutine[Any, Any, T]) -> Future[T]:
         assert self._loop is not None  # noqa: S101
@@ -103,13 +116,14 @@ class Engine:
     def apply_settings(self, settings: AppSettings) -> None:
         self._settings = settings
 
-        def apply() -> None:
+        async def apply() -> None:
             self.browser.configure(self._browser_options(settings))
             self.orchestrator.update_settings(settings)
             if not settings.use_time_correction:
                 self.clock.offset_seconds = 0.0
+            await self._forget_login()
 
-        self.call(apply)
+        self.submit(apply())
 
     async def check_time(self) -> TimeSyncStatus:
         status = await self._time_sync.measure()
@@ -126,6 +140,7 @@ class Engine:
         if self.orchestrator.active_plan_ids:
             raise BrowserUnavailableError("진행 중인 예약이 있습니다. 먼저 예약을 중단해 주세요.")
         await self.browser.stop()
+        await self._forget_login()
 
     async def install_browser(self) -> None:
         """앱 전용 브라우저를 내려받는다. 몇 분 걸릴 수 있다."""
@@ -136,7 +151,7 @@ class Engine:
 
     def stop(self, timeout: float = 15.0) -> bool:
         """세션과 브라우저를 정리하고 스레드를 끝낸다."""
-        if self._loop is None or not self._thread.is_alive():
+        if self._loop is None or self._loop.is_closed():
             return True
         self._loop.call_soon_threadsafe(self._stop.set)
         self._thread.join(timeout)

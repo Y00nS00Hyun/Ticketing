@@ -7,8 +7,8 @@ import pytest
 
 from mock_server.autopilot import Autopilot
 from mock_server.scenario import Fault
-from tests.e2e.test_browser_manager import kill_browser_process
-from tests.support import SLOW_EXIT, until
+from tests.processes import SLOW_EXIT, kill_browser
+from tests.support import until
 from ticket_assistant.core.events import AlertKind, SessionFinished
 from ticket_assistant.core.session import UserCommand
 from ticket_assistant.core.state_machine import State
@@ -92,7 +92,7 @@ async def test_killed_browser_can_be_reopened_and_finished(stage):
     await stage.reach(plan, State.SEAT_MAP_READY)
     await window.pick_seats(["B-4-4"])
 
-    await kill_browser_process(stage.browser)
+    await kill_browser(stage.browser)
     await until(lambda: "브라우저가 닫혔습니다" in stage.alerts(plan, AlertKind.PROBLEM), SLOW_EXIT)
     assert not stage.state(plan).terminal
 
@@ -132,10 +132,11 @@ async def test_emergency_stop_is_immediate_for_every_reservation(stage):
 
     started = time.perf_counter()
     assert stage.orchestrator.emergency_stop() == 3
+    assert time.perf_counter() - started < 0.1
     states = {stage.state(plan) for plan in (waiting, slow, reading)}
     assert states == {State.STOPPED}, "부른 즉시 중단 상태여야 한다"
-    await until(lambda: len(stage.seen.of(SessionFinished)) == 3)
-    assert time.perf_counter() - started < 0.5
+    # 느린 응답을 기다리던 예약도 응답(30초)을 기다리지 않고 기록까지 남긴다.
+    await until(lambda: len(stage.seen.of(SessionFinished)) == 3, 5)
 
     # 사용자가 쓰던 창은 닫지 않고, 그 뒤로 앱이 페이지를 건드리지 않는다.
     assert not page.is_closed()

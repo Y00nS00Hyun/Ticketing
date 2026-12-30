@@ -1,11 +1,12 @@
 """엔진 스레드의 시작과 종료. 실제 Playwright 드라이버와 Chromium을 쓴다."""
 
+import asyncio
 import time
 
 import pytest
 
-from tests.e2e.test_browser_manager import is_running
-from tests.support import SLOW_EXIT, make_plan, until
+from tests.processes import SLOW_EXIT, is_running
+from tests.support import make_plan, until
 from ticket_assistant.config.paths import AppPaths
 from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.errors import BrowserUnavailableError
@@ -42,7 +43,18 @@ def test_stops_promptly_even_while_the_driver_is_starting(engine, delay):
     assert time.perf_counter() - started < 5
 
 
-def test_stops_while_the_browser_is_opening(engine):
+@pytest.mark.parametrize("stuck", [False, True])
+def test_stops_while_the_browser_is_opening(engine, monkeypatch, stuck):
+    """브라우저가 켜지는 도중이거나 영영 켜지지 않아도 드라이버를 남기지 않는다."""
+    if stuck:
+        monkeypatch.setattr("ticket_assistant.browser.manager.CLOSE_TIMEOUT", 0.1)
+        monkeypatch.setattr("ticket_assistant.browser.manager.FORCE_TIMEOUT", 0.1)
+
+        async def launch():
+            await engine.browser._ensure_driver()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(engine.browser, "_launch", launch)
     engine.submit(engine.browser.prepare("a"))
     engine.submit(until(lambda: engine.browser._driver is not None, 20)).result()
     driver = engine.browser._driver.pid
@@ -61,6 +73,43 @@ def test_browser_can_be_restarted_but_not_during_a_plan(engine):
     with pytest.raises(BrowserUnavailableError, match="진행 중인 예약"):
         engine.submit(engine.close_browser()).result(5)
     engine.call(engine.orchestrator.emergency_stop).result(5)
+
+
+@pytest.fixture
+def cookies(tmp_path):
+    """전에 '로그인 상태 남기기'를 켜고 썼던 흔적."""
+    file = AppPaths(tmp_path).browser_profile / "Default" / "Network" / "Cookies"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"cookie")
+    return file
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_kept_login_is_erased_when_it_is_not_wanted(tmp_path, cookies, keep):
+    paths = AppPaths(tmp_path)
+    settings = AppSettings(keep_login=keep)
+    engine = Engine(paths, Repository(paths.database), settings, time_sync=LateClock())
+    engine.start()
+    assert engine.stop()
+    assert cookies.exists() is keep
+
+
+def test_login_in_use_is_erased_after_the_browser_closes(tmp_path, cookies):
+    paths = AppPaths(tmp_path)
+    settings = AppSettings(keep_login=True)
+    engine = Engine(
+        paths, Repository(paths.database), settings, headless=True, time_sync=LateClock()
+    )
+    engine.start()
+    try:
+        engine.submit(engine.browser.ensure_started()).result(60)
+        engine.apply_settings(AppSettings(keep_login=False))
+        engine.submit(asyncio.sleep(0.3)).result(5)
+        assert cookies.exists(), "브라우저가 떠 있는 동안에는 지우지 않는다"
+        engine.submit(engine.close_browser()).result(60)
+        assert not paths.browser_profile.exists()
+    finally:
+        engine.stop()
 
 
 def test_time_correction_follows_the_setting(engine):

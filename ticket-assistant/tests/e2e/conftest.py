@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 
 from tests.e2e.stage import Stage
+from tests.processes import discard
 from ticket_assistant.browser.manager import BrowserManager, BrowserOptions
 from ticket_assistant.core.events import EventBus
 
@@ -30,4 +31,4 @@ async def browser() -> AsyncGenerator[BrowserManager]:
     """예약 없이 브라우저 관리만 시험할 때 쓴다."""
     manager = BrowserManager(BrowserOptions(headless=True), EventBus())
     yield manager
-    await manager.stop()
+    await discard(manager)

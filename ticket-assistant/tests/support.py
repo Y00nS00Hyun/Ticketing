@@ -10,8 +10,6 @@ from ticket_assistant.core.events import Event, EventBus
 from ticket_assistant.models import KST, NotificationPreferences, ReservationPlan, ReservationType
 
 NOON = dt.datetime(2027, 1, 20, 12, 0, tzinfo=KST)
-SLOW_EXIT = 45.0
-"""끝난 Chromium 프로세스가 사라지기를 기다리는 시간(초). PC가 아주 바쁘면 20초를 넘기도 한다."""
 
 
 def make_plan(**changes) -> ReservationPlan:
