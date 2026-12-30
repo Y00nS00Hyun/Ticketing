@@ -15,8 +15,9 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,13 +140,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="tests-", ignore_cleanup_errors=True) as name:
         workspace = Path(name)
         with ThreadPoolExecutor(args.jobs) as pool:
-            try:
-                for work in as_completed([pool.submit(run, job, workspace) for job in together]):
+            # 끝난 것을 확인한 뒤에 다음 묶음을 맡긴다. 한꺼번에 맡기면 Ctrl+C를 눌러도 남은 묶음이 시작된다.
+            waiting = iter(together)
+            running = {pool.submit(run, job, workspace) for job in islice(waiting, args.jobs)}
+            while running:
+                done, running = wait(running, return_when=FIRST_COMPLETED)
+                for work in done:
                     finish(work.result())
-            except BaseException:
-                # Ctrl+C를 눌러도, 그냥 두면 with를 나가기 전에 남은 묶음까지 모두 돌린다.
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
+                running |= {pool.submit(run, job, workspace) for job in islice(waiting, len(done))}
         for job in alone:
             finish(run(job, workspace))
 

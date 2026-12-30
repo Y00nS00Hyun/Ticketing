@@ -165,10 +165,6 @@ def run_self_check(report: Path) -> int:
     loggers = [logging.getLogger(name) for name in ("ticket_assistant", "asyncio")]
     for logger in loggers:
         logger.addHandler(feed)
-    # 신호를 받는 함수나 다른 스레드에서 난 오류는 부른 곳으로 올라오지 않고 이 두 곳으로만 온다.
-    hidden: list[BaseException | None] = []
-    sys.excepthook = lambda _kind, error, _trace: hidden.append(error)
-    threading.excepthook = lambda args: hidden.append(args.exc_value)
     kind = "실행 파일" if getattr(sys, "frozen", False) else "소스"
     with (
         report.open("w", encoding="utf-8") as out,
@@ -179,21 +175,30 @@ def run_self_check(report: Path) -> int:
             # 중간에 비정상 종료해도 어디까지 했는지 남는다.
             print(line, file=out, flush=True)
 
+        errors: set[str] = set()
+
+        def note(error: BaseException | None) -> None:
+            """오류를 바로 적는다. 그 오류로 점검이 멈추거나 앱이 죽어도 까닭이 남는다."""
+            text = "".join(traceback.format_exception(error))
+            if text not in errors:  # 같은 오류가 되풀이되면 한 번만 적는다.
+                errors.add(text)
+                write(text)
+
+        # 신호를 받는 함수나 다른 스레드에서 난 오류는 부른 곳으로 올라오지 않고 이 두 곳으로만 온다.
+        sys.excepthook = lambda _kind, error, _trace: note(error)
+        threading.excepthook = lambda args: note(args.exc_value)
+
         def attempt(name: str, step: Callable[[], None]) -> bool:
             started = time.perf_counter()
-            errors: list[BaseException | None] = []
             try:
                 step()
             except Exception as error:
-                errors.append(error)
-            errors += hidden
-            hidden.clear()
-            result = "실패" if errors else "통과"
+                note(error)
+            passed = not errors
+            errors.clear()
+            result = "통과" if passed else "실패"
             write(f"{result} {time.perf_counter() - started:5.1f}초  {name}")
-            # 같은 오류가 되풀이되면 한 번만 적는다.
-            for text in dict.fromkeys("".join(traceback.format_exception(e)) for e in errors):
-                write(text)
-            return not errors
+            return passed
 
         write(f"Ticket Assistant {__version__} 자체 점검 ({kind})")
         bench = _Bench(Path(folder))
