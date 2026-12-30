@@ -69,6 +69,8 @@ def button(
     text: str, on_click: Callable[[], object] | None = None, kind: str = "", tip: str = ""
 ) -> QPushButton:
     widget = QPushButton(text)
+    # 켜 두면 대화 상자에서 글을 쓰다 Enter를 눌렀을 때 첫 단추('삭제'일 수도 있다)가 눌린다.
+    widget.setAutoDefault(False)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     if kind:
         widget.setProperty("kind", kind)

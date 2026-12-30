@@ -3,12 +3,14 @@
 import datetime as dt
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QInputDialog, QTimeEdit
 
 from tests.gui.desk import buttons, click
 from ticket_assistant.gui.pages.plan_editor import OrderedList, PlanEditor
 from ticket_assistant.gui.text import to_qdate, to_qtime
-from ticket_assistant.models import KST, ReservationType, SeatPreferences
+from ticket_assistant.models import KST, ReservationPreset, ReservationType, SeatPreferences
 
 KEYESCAPE = "https://www.keyescape.com/reservation.php"
 
@@ -162,6 +164,21 @@ def test_times_are_ordered_by_the_user_without_duplicates(open_editor):
     assert times.values == [dt.time(21), dt.time(19), dt.time(17)]
     click(times, "빼기")
     assert times.values == [dt.time(19), dt.time(17)]
+
+
+def test_enter_adds_a_time_and_presses_no_other_button(desk, open_editor):
+    """글을 쓰다 Enter를 눌러도 프리셋이 불려 와 입력한 조건을 덮어쓰지 않는다."""
+    desk.repository.save_preset(ReservationPreset.from_plan("평일", desk.plan(party_size=9)))
+    editor = open_editor()
+    editor.party.setValue(3)
+    for field in (editor.product, editor.url, editor.branch.lineEdit(), editor.party):
+        QTest.keyClick(field, Qt.Key.Key_Return)
+    assert editor.party.value() == 3
+    assert editor.isVisible()
+    source = editor.preferred.findChild(QTimeEdit)
+    source.setTime(to_qtime(dt.time(18, 40)))
+    QTest.keyClick(source, Qt.Key.Key_Return)
+    assert editor.preferred.values == [dt.time(18, 40)]
 
 
 @pytest.mark.parametrize(

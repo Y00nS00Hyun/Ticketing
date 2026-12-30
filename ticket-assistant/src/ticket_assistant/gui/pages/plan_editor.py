@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateEdit,
+    QDateTimeEdit,
     QDialog,
     QFormLayout,
     QHBoxLayout,
@@ -73,7 +74,7 @@ class OrderedList(QWidget):
     def __init__(
         self,
         name: str,
-        source: QWidget,
+        source: QDateTimeEdit,
         read: Callable[[], Any],
         show: Callable[[Any], str],
     ) -> None:
@@ -85,6 +86,8 @@ class OrderedList(QWidget):
         self.view.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.view.model().rowsMoved.connect(self.changed)
         self.add_button = button("추가", self.add)
+        # 날짜·시각 입력칸은 자신의 returnPressed를 내지 않는다.
+        source.lineEdit().returnPressed.connect(self.add)
         buttons = QVBoxLayout()
         buttons.setSpacing(4)
         buttons.addWidget(button("위로", lambda: self._move(-1), "quiet"))

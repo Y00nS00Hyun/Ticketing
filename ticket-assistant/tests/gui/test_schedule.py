@@ -3,6 +3,8 @@
 import datetime as dt
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
 from tests.gui.desk import buttons, click, rows
 from ticket_assistant.core.state_machine import State
@@ -109,6 +111,15 @@ def test_opening_rules_can_be_completed_by_the_user(desk, qtbot):
     assert len(desk.repository.opening_rules()) == 13
     click(dialog, "삭제")
     assert len(desk.repository.opening_rules()) == 12
+
+
+def test_enter_does_not_delete_the_chosen_rule(desk, qtbot):
+    dialog = RulesDialog(desk.context)
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.table.choose(dialog._rules[0].id)
+    QTest.keyClick(dialog.branch, Qt.Key.Key_Return)
+    assert len(desk.repository.opening_rules()) == 13
 
 
 def test_new_rule_starts_with_unknown_days(desk, qtbot):
