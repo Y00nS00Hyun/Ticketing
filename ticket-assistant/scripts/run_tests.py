@@ -15,8 +15,9 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,8 @@ SPLIT = ("e2e", "gui")
 ALONE = ("gui/test_responsiveness.py",)
 TIMEOUT = 600.0
 
+# pytest의 요약 줄. 예: 1 failed, 12 passed in 3.21s
+_SUMMARY = re.compile(r"^\d+ \w.* in [\d.]+s\b", re.MULTILINE)
 _COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|warnings?)")
 
 
@@ -45,9 +48,10 @@ class Result:
 
     @property
     def counts(self) -> Counter[str]:
-        """pytest가 마지막 줄에 적은 개수. 예: {"passed": 12, "failed": 1}"""
-        lines = self.output.strip().splitlines()
-        found = _COUNT.findall(lines[-1]) if lines else []
+        """pytest가 요약에 적은 개수. 예: {"passed": 12, "failed": 1}"""
+        # 프로세스가 끝나면서 낸 경고가 요약 뒤에 붙을 수 있어 마지막 줄만 보지 않는다.
+        summaries = _SUMMARY.findall(self.output)
+        found = _COUNT.findall(summaries[-1]) if summaries else []
         return Counter({word: int(number) for number, word in found})
 
 
@@ -103,7 +107,8 @@ def run(job: Job, workspace: Path) -> Result:
     text = log.read_text(encoding="utf-8", errors="replace").strip()
     if seconds >= TIMEOUT:
         text += f"\n{TIMEOUT:.0f}초 안에 끝나지 않아 멈췄습니다."
-    return Result(job, code == 0, seconds, text)
+    # 요약이 없으면 시험을 다 돌리지 못하고 끝난 것이다. 종료 코드가 0이어도 통과가 아니다.
+    return Result(job, code == 0 and _SUMMARY.search(text) is not None, seconds, text)
 
 
 def main() -> int:
@@ -139,13 +144,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="tests-", ignore_cleanup_errors=True) as name:
         workspace = Path(name)
         with ThreadPoolExecutor(args.jobs) as pool:
-            try:
-                for work in as_completed([pool.submit(run, job, workspace) for job in together]):
+            # 끝난 것을 확인한 뒤에 다음 묶음을 맡긴다. 한꺼번에 맡기면 Ctrl+C를 눌러도 남은 묶음이 시작된다.
+            waiting = iter(together)
+            running = {pool.submit(run, job, workspace) for job in islice(waiting, args.jobs)}
+            while running:
+                done, running = wait(running, return_when=FIRST_COMPLETED)
+                for work in done:
                     finish(work.result())
-            except BaseException:
-                # Ctrl+C를 눌러도, 그냥 두면 with를 나가기 전에 남은 묶음까지 모두 돌린다.
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
+                running |= {pool.submit(run, job, workspace) for job in islice(waiting, len(done))}
         for job in alone:
             finish(run(job, workspace))
 

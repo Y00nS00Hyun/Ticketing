@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import sqlite3
 import sys
 import threading
-from pathlib import Path
 from types import TracebackType
 
 from PySide6.QtCore import QLockFile
@@ -29,17 +27,6 @@ logger = logging.getLogger(__name__)
 def prepare_environment() -> None:
     """실행 파일로 돌 때도 앱 폴더가 아니라 사용자 공용 폴더의 브라우저를 쓴다."""
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(shared_browsers_path()))
-
-
-def _use_own_temporary_folder(folder: Path) -> None:
-    """임시 파일을 앱의 폴더에 만들고, 지난번에 남은 것을 지운다.
-
-    브라우저의 임시 프로필에는 로그인 정보가 들어 있다. 브라우저는 닫힐 때 이 프로필을 지우지만,
-    PC가 꺼지거나 브라우저가 강제로 끝나면 남을 수 있다.
-    """
-    shutil.rmtree(folder, ignore_errors=True)
-    folder.mkdir(exist_ok=True)
-    os.environ.update(dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(folder)))
 
 
 def _log_uncaught(
@@ -70,7 +57,6 @@ def run() -> int:
         return _refuse("이미 실행 중입니다. 작업 표시줄이나 트레이에서 창을 열어 주세요.")
     engine = None
     try:
-        _use_own_temporary_folder(paths.temporary)
         repository = Repository(paths.database)
         seed_opening_rules(repository)
         settings = repository.load_settings()

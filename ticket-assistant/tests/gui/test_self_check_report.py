@@ -1,4 +1,4 @@
-"""자체 점검이 조용히 지나치기 쉬운 고장을 보고서에 적는지 본다. 모두 브라우저를 켜기 전에 멈춘다."""
+"""자체 점검이 조용히 지나치기 쉬운 고장을 보고서에 적는지 본다. 모두 브라우저를 켜기 전에 끝난다."""
 
 import subprocess
 import sys
@@ -24,6 +24,7 @@ def rank_badly(*args):
     return rank(*args)
 rank, SeatRanker.rank = SeatRanker.rank, rank_badly
 """
+SUDDEN_END = BROKEN_THREAD.replace("return rank(*args)", "__import__('os')._exit(1)")
 MISSING_MODULE = "sys.modules['cv2'] = None"
 
 
@@ -43,6 +44,13 @@ def test_errors_nobody_catches_fail_the_check(tmp_path, fault, step):
     assert failure.endswith(step)
     assert text.count("ZeroDivisionError") == 1
     assert text.splitlines()[-1] == "점검에 실패했습니다."
+
+
+def test_error_is_written_before_the_step_ends(tmp_path):
+    """오류 때문에 앱이 죽거나 멈추면 그 단계의 결과는 적히지 않는다. 까닭은 남아 있어야 한다."""
+    text = self_check(tmp_path / "report.txt", SUDDEN_END)
+    assert "좌석 배치도 분석" not in text
+    assert "ZeroDivisionError" in text
 
 
 def test_missing_module_is_named(tmp_path):
