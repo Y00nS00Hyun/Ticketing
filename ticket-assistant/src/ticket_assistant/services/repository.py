@@ -109,6 +109,15 @@ class Repository:
                 ),
             )
 
+    def set_armed(self, plan_id: str, armed: bool) -> None:
+        """기다리는 중인지만 바꾼다. 그 사이 다른 스레드가 고치거나 지운 내용을 되돌리지 않는다."""
+        with self._connect() as db:
+            db.execute(
+                "UPDATE plans SET armed = ?, payload = json_set(payload, '$.armed', json(?)) "
+                "WHERE id = ?",
+                (armed, "true" if armed else "false", plan_id),
+            )
+
     def plans(self) -> list[ReservationPlan]:
         with self._connect() as db:
             rows = db.execute("SELECT payload FROM plans ORDER BY opening_at, id").fetchall()

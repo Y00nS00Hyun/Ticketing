@@ -86,10 +86,9 @@ class Orchestrator:
                 **self._overrides,
             }
         )
-        armed = plan.model_copy(update={"armed": True})
-        self._repository.save_plan(armed)
+        self._repository.set_armed(plan.id, True)
         session = ReservationSession(
-            armed, adapter, self._browser, self._clock, self._bus, config, self._open_external
+            plan, adapter, self._browser, self._clock, self._bus, config, self._open_external
         )
         self._sessions[plan.id] = session
         self._tasks[plan.id] = asyncio.create_task(self._run(session), name=f"session-{plan.id}")
@@ -104,9 +103,7 @@ class Orchestrator:
             del self._tasks[plan_id]
         # 앱을 닫아서 멈춘 예약은 켜진 채로 두어 다음 실행 때 이어 간다.
         if not self._closing and not replaced:
-            stored = self._repository.plan(plan_id)
-            if stored is not None and stored.armed:
-                self._repository.save_plan(stored.model_copy(update={"armed": False}))
+            self._repository.set_armed(plan_id, False)
         self._repository.add_history(entry)
         self._bus.publish(SessionFinished(plan_id, entry, replaced))
 

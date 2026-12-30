@@ -53,6 +53,7 @@ class Office:
 
 async def test_restarting_right_after_a_stop_keeps_the_new_session(office):
     plan = make_plan(**GENERIC)
+    office.repository.save_plan(plan)
     office.orchestrator.start(plan)
     await until(lambda: office.orchestrator.session(plan.id).state is State.WAITING_FOR_OPEN)
     first = office.orchestrator.session(plan.id)
@@ -95,8 +96,33 @@ async def test_emergency_stop_ends_every_plan_at_once(office):
     assert office.orchestrator.emergency_stop() == 0
 
 
+async def test_changes_made_on_the_screen_are_not_undone(office):
+    """시작 요청이 엔진에 닿기 전이나 기다리는 동안 화면에서 고친 내용을 되돌리지 않는다."""
+    plan = make_plan(**GENERIC)
+    office.repository.save_plan(plan.model_copy(update={"party_size": 4}))
+    office.orchestrator.start(plan)
+    office.repository.save_plan(
+        office.repository.plan(plan.id).model_copy(update={"memo": "새 메모"})
+    )
+    office.orchestrator.stop(plan.id)
+    await until(lambda: bool(office.finished))
+    stored = office.repository.plan(plan.id)
+    assert (stored.party_size, stored.memo, stored.armed) == (4, "새 메모", False)
+
+
+async def test_deleted_plan_does_not_come_back(office):
+    plan = make_plan(**GENERIC)
+    office.repository.save_plan(plan)
+    office.repository.delete_plan(plan.id)
+    office.orchestrator.start(plan)
+    office.orchestrator.stop(plan.id)
+    await until(lambda: bool(office.finished))
+    assert office.repository.plans() == []
+
+
 async def test_closing_the_app_keeps_waiting_plans_for_the_next_run(office):
     plan = make_plan(**GENERIC)
+    office.repository.save_plan(plan)
     office.orchestrator.start(plan)
     await until(lambda: office.orchestrator.session(plan.id).state is State.WAITING_FOR_OPEN)
     await office.orchestrator.shutdown()

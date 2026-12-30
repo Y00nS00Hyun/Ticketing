@@ -31,6 +31,18 @@ def test_plans_are_saved_updated_ordered_and_deleted(repository):
     assert repository.plan(sooner.id) is None
 
 
+def test_waiting_mark_changes_nothing_else(repository):
+    plan = make_plan(product_name="한글 '이름'", price_limit=30_000, memo="줄\n바꿈")
+    repository.save_plan(plan)
+    repository.set_armed(plan.id, True)
+    assert repository.plan(plan.id) == plan.model_copy(update={"armed": True})
+    repository.set_armed(plan.id, False)
+    assert repository.plan(plan.id) == plan
+    repository.delete_plan(plan.id)
+    repository.set_armed(plan.id, True)
+    assert repository.plans() == []
+
+
 def test_plans_in_different_time_zones_sort_by_the_real_moment(repository):
     utc = make_plan(product_name="UTC", opening_datetime=dt.datetime(2027, 1, 20, 2, tzinfo=dt.UTC))
     repository.save_plan(make_plan(product_name="KST"))  # 2027-01-20 12:00 KST = 03:00 UTC
