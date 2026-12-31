@@ -154,9 +154,9 @@ def wish(site: MockServer, *times: str, mode: MatchMode | None = None, **changes
     return WatchTask(**({"preference": preference, "interval_seconds": 1} | changes))
 
 
-def cancel(site: MockServer, time: str) -> None:
-    """다른 사람이 내일 회차의 예약을 취소한다."""
-    assert site.app.ledger.cancel_someone(SlotApp.key("lab", TOMORROW, time))
+def cancel(site: MockServer, time: str, day: dt.date = TOMORROW) -> None:
+    """다른 사람이 예약을 취소한다."""
+    assert site.app.ledger.cancel_someone(SlotApp.key("lab", day, time))
 
 
 def in_dialog(action: Callable[[QWidget], object]) -> None:

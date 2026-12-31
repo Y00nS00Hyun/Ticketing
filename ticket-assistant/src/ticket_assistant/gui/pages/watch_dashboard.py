@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QComboBox, QDialog, QRadioButton, QVBoxLayout, QWi
 
 from ticket_assistant.gui import theme
 from ticket_assistant.gui.context import AppContext
-from ticket_assistant.gui.text import clock_text, moment_text, short_day, when_text
+from ticket_assistant.gui.text import clock_text, days_text, moment_text, short_day, when_text
 from ticket_assistant.gui.widgets import Card, Page, Table, button, confirm, label, row
 from ticket_assistant.models import SlotState, WatchStatus, WatchTask
 from ticket_assistant.services.scheduler import format_lead
@@ -44,6 +44,12 @@ def slot_name(slot: WatchSlot) -> str:
     return f"{short_day(slot.key.query.date)} {clock_text(slot.key.time)}"
 
 
+def task_name(task: WatchTask) -> str:
+    """지점과 테마, 날짜. 같은 테마를 날짜만 달리해 감시해도 구별된다."""
+    days = sorted({day for item in task.preference.priorities for day in item.dates})
+    return f"{task.title} · {days_text(days)}"
+
+
 def warnings(report: WatchReport) -> list[str]:
     """사용자가 알아차려야 하는 것."""
     found = []
@@ -61,16 +67,20 @@ class BookedDialog(QDialog):
     def __init__(
         self, slots: Sequence[WatchSlot], chosen: str, parent: QWidget | None = None
     ) -> None:
+        """chosen은 먼저 골라 둘 회차. 비어 있으면 사용자가 고를 때까지 기다린다."""
         super().__init__(parent)
         self.setWindowTitle("예약 완료")
         self._slots = slots
         self.slot = QComboBox()
         self.slot.setAccessibleName("예약한 회차")
+        self.slot.setPlaceholderText("회차 고르기")
         for item in slots:
             self.slot.addItem(f"{item.rank + 1}순위 · {item.product} · {slot_name(item)}")
         keys = [str(item.key) for item in slots]
         self.finish = QRadioButton("감시 끝내기")
+        self.finish.setChecked(True)
         self.keep = QRadioButton("이보다 높은 순위만 계속 감시하기")
+        self._ok = button("확인", self.accept, "primary")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(10)
@@ -80,21 +90,22 @@ class BookedDialog(QDialog):
         layout.addWidget(self.finish)
         layout.addWidget(self.keep)
         layout.addSpacing(8)
-        layout.addLayout(
-            row(None, button("취소", self.reject), button("확인", self.accept, "primary"))
-        )
+        layout.addLayout(row(None, button("취소", self.reject), self._ok))
         self.slot.currentIndexChanged.connect(self._update)
-        self.slot.setCurrentIndex(keys.index(chosen) if chosen in keys else 0)
+        self.slot.setCurrentIndex(keys.index(chosen) if chosen in keys else -1)
         self._update()
 
     def _update(self) -> None:
-        self.finish.setChecked(True)
+        self._ok.setEnabled(self.booked is not None)
         # 1순위를 예약했으면 더 볼 것이 없다.
-        self.keep.setEnabled(self.booked.rank > 0)
+        self.keep.setEnabled(self.booked is not None and self.booked.rank > 0)
+        if not self.keep.isEnabled():
+            self.finish.setChecked(True)
 
     @property
-    def booked(self) -> WatchSlot:
-        return self._slots[self.slot.currentIndex()]
+    def booked(self) -> WatchSlot | None:
+        index = self.slot.currentIndex()
+        return self._slots[index] if index >= 0 else None
 
 
 class WatchPage(Page):
@@ -111,6 +122,8 @@ class WatchPage(Page):
         """목록에 나타나면 고를 작업의 id"""
         self._proposed = ""
         """사용자가 고르기 전에 대신 골라 둔 회차"""
+        self._shown = ""
+        """희망 회차에 보이는 작업의 id"""
 
         self._nowhere = Card("지금 감시할 수 있는 예약처가 없습니다")
         self._nowhere.body.addWidget(
@@ -128,7 +141,7 @@ class WatchPage(Page):
 
         self.table = Table(
             "감시 작업",
-            ("지점·테마", "상태", "마지막 확인", "다음 확인", "조회 간격"),
+            ("지점·테마와 날짜", "상태", "마지막 확인", "다음 확인", "조회 간격"),
             stretch=0,
             empty="감시 작업이 없습니다.",
         )
@@ -211,7 +224,7 @@ class WatchPage(Page):
         self.table.fill(
             [
                 (
-                    report.task.title,
+                    task_name(report.task),
                     status_text(report, now),
                     when_text(report.last_checked, now) if report.last_checked else "-",
                     when_text(report.next_check, now) if report.next_check else "-",
@@ -271,6 +284,11 @@ class WatchPage(Page):
 
     def _show_slots(self, report: WatchReport | None) -> None:
         now, slots = self._context.now(), report.slots if report else ()
+        shown = report.task.id if report else ""
+        if shown != self._shown:
+            # 두 감시에 같은 회차가 있으면 앞의 감시에서 고른 것이 남는다.
+            self._shown, self._proposed = shown, ""
+            self.slots.clearSelection()
         self.slots.fill(
             [
                 (
@@ -285,21 +303,27 @@ class WatchPage(Page):
             ],
             [str(slot.key) for slot in slots],
         )
-        opened = [self._is_open(slot, now) for slot in slots]
         for r, slot in enumerate(slots):
+            color = theme.MUTED if slot.key.starts_at <= now else theme.INK
+            if slot.is_open(now):
+                color = theme.PRIMARY
             for c in range(self.slots.columnCount()):
-                cell = self.slots.item(r, c)
-                past = slot.key.starts_at <= now
-                cell.setBackground(QColor(theme.PRIMARY_SOFT if opened[r] else theme.SURFACE))
-                cell.setForeground(QColor(theme.MUTED if past else theme.INK))
+                self.slots.item(r, c).setForeground(QColor(color))
         if slots and self.slots.chosen_key() in ("", self._proposed):
-            best = opened.index(True) if any(opened) else 0
-            self._proposed = str(slots[best].key)
-            self.slots.selectRow(best)
+            self._propose(slots, now)
 
-    @staticmethod
-    def _is_open(slot: WatchSlot, now: dt.datetime) -> bool:
-        return slot.state.is_open and not slot.state.misses and slot.key.starts_at > now
+    def _propose(self, slots: Sequence[WatchSlot], now: dt.datetime) -> None:
+        """사용자가 고르기 전에는 열려 있는 회차를 골라 둔다. 다시 매진돼도 다른 회차로 옮기지 않는다."""
+        chosen = self.slots.chosen_key()
+        best = next((r for r, slot in enumerate(slots) if slot.is_open(now)), None)
+        if best is None:
+            if chosen:
+                return
+            best = 0
+        self._proposed = str(slots[best].key)
+        if self._proposed != chosen:
+            self.slots.selectRow(best)
+            self.slots.scrollToItem(self.slots.item(best, 0))
 
     def _update_slot_buttons(self) -> None:
         slot, report = self._chosen_slot(), self.chosen
@@ -338,7 +362,7 @@ class WatchPage(Page):
         if report is not None and confirm(
             self,
             "감시 삭제",
-            f"'{report.task.title}' 감시를 삭제할까요? 감시 이력은 남습니다.",
+            f"'{task_name(report.task)}' 감시를 삭제할까요? 감시 이력은 남습니다.",
             "삭제",
             danger=True,
         ):
@@ -353,18 +377,27 @@ class WatchPage(Page):
         report = self.chosen
         if report is None or not report.slots:
             return
-        dialog = BookedDialog(report.slots, self.slots.chosen_key(), self)
+        chosen = self.slots.chosen_key()
+        if chosen == self._proposed:
+            # 앱이 골라 둔 줄이다. 예약한 회차는 매진으로 보이므로, 열렸던 것이 하나뿐일 때만 안다.
+            likely = [slot for slot in report.slots if slot.state.opening] or report.slots
+            chosen = str(likely[0].key) if len(likely) == 1 else ""
+        dialog = BookedDialog(report.slots, chosen, self)
         accepted, keep, booked = dialog.exec(), dialog.keep.isChecked(), dialog.booked
         dialog.deleteLater()
-        if accepted:
+        if accepted and booked is not None:
             self._record_booking(report.task, booked, keep)
 
     def _record_booking(self, task: WatchTask, booked: WatchSlot, keep: bool) -> None:
-        if not keep:
-            reason = f"{slot_name(booked)} 회차를 예약했습니다."
-            self._context.bridge.finish_watch(task.id, reason)
+        higher = task.preference.priorities[: booked.rank]
+        wants = task.preference.model_copy(update={"priorities": higher})
+        left = task.model_copy(update={"preference": wants})
+        if keep and not left.is_over(self._context.now()):
+            self._context.save_watch(left, start=True)
+            self._context.notice.emit("info", f"{booked.rank}순위까지만 계속 감시합니다.")
             return
-        wants = task.preference
-        higher = wants.model_copy(update={"priorities": wants.priorities[: booked.rank]})
-        self._context.save_watch(task.model_copy(update={"preference": higher}))
-        self._context.notice.emit("info", f"{booked.rank}순위까지만 계속 감시합니다.")
+        reason = f"{slot_name(booked)} 회차를 예약했습니다."
+        self._context.bridge.finish_watch(task.id, reason)
+        if keep:
+            text = "더 높은 순위의 시각이 모두 지나 감시를 끝냈습니다."
+            self._context.notice.emit("info", text)

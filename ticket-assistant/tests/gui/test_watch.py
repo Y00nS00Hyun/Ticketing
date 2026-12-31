@@ -6,19 +6,32 @@ from contextlib import closing
 
 import pytest
 
+from mock_server.scenario import Fault
+from mock_server.slots import SlotApp
 from tests.gui.desk import TOMORROW, Desk, FakeTray, buttons, cancel, click, in_dialog, rows, wish
 from tests.watching import PermittedEscapeAdapter, hope
+from ticket_assistant.adapters.mock_ticket import MockEscapeSource
 from ticket_assistant.adapters.registry import ProviderRegistry, default_registry
 from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.events import AlertKind, AlertRaised, LocalAlert
 from ticket_assistant.core.state_machine import State
-from ticket_assistant.gui.pages.practice import WATCH, WATCH_PROVIDER
-from ticket_assistant.gui.pages.watch_dashboard import slot_text, status_text, warnings
+from ticket_assistant.gui.main_window import TOASTS_TOGETHER
+from ticket_assistant.gui.pages.practice import WATCH, WATCH_PROVIDER, open_watch_site
+from ticket_assistant.gui.pages.priority_editor import MOST_DAYS
+from ticket_assistant.gui.pages.watch_dashboard import (
+    slot_name,
+    slot_text,
+    status_text,
+    task_name,
+    warnings,
+)
+from ticket_assistant.gui.text import short_day
 from ticket_assistant.models import (
     AlertMessage,
     AvailabilityStatus,
     ChannelId,
     MatchMode,
+    SlotQuery,
     SlotState,
     WatchStatus,
     WatchTask,
@@ -147,6 +160,94 @@ def test_booked_slot_ends_or_narrows_the_watch(lookout, site, qtbot, time, keep,
         assert "1순위까지만" in lookout.window.notice.text
 
 
+def test_booked_slot_is_the_one_that_was_open(lookout, site, qtbot):
+    """예약하고 나면 그 회차도 매진으로 보인다. 앱이 골라 둔 1순위를 예약한 것으로 적으면 안 된다."""
+    page = lookout.window.watch
+    lookout.window.go_to("watch")
+    begin(lookout, qtbot, wish(site, "19:00", "20:30", "17:30", mode=MatchMode.ALL_AVAILABLE))
+    seen = []
+
+    def look(dialog):
+        booked = dialog.booked
+        seen.append(slot_name(booked)[-5:] if booked else "")
+        assert buttons(dialog)["확인"].isEnabled() is (booked is not None)
+        dialog.slot.setCurrentIndex(1)
+        dialog.keep.setChecked(True)
+        dialog.slot.setCurrentIndex(2)
+        assert dialog.keep.isChecked(), "회차를 고치자 고른 것이 되돌아갔다"
+        dialog.slot.setCurrentIndex(0)
+        assert dialog.finish.isChecked()
+        click(dialog, "취소")
+
+    def ask() -> None:
+        in_dialog(look)
+        click(page, "예약 완료")
+
+    def open_and_sell(time: str) -> None:
+        cancel(site, time)
+        row = ["19:00", "20:30", "17:30"].index(time)
+        qtbot.waitUntil(lambda: rows(page.slots)[row][4] == "예약 가능")
+        site.app.sell(SlotApp.key("lab", TOMORROW, time))
+        qtbot.waitUntil(lambda: rows(page.slots)[row][4] == "매진")
+
+    ask()
+    open_and_sell("20:30")
+    ask()
+    open_and_sell("17:30")
+    ask()
+    page.slots.selectRow(0)
+    ask()
+    assert seen == ["", "20:30", "", "19:00"], "모르면 비워 두고, 사용자가 고른 줄은 따라야 한다"
+
+
+def test_watching_the_better_slots_restarts_a_paused_watch(lookout, site, qtbot):
+    page = lookout.window.watch
+    lookout.window.go_to("watch")
+    task = begin(lookout, qtbot, wish(site, "19:00", "20:30"))
+    lookout.context.bridge.pause_watch(task.id)
+    qtbot.waitUntil(lambda: status(lookout, task) is WatchStatus.PAUSED)
+
+    def answer(dialog):
+        dialog.slot.setCurrentIndex(1)
+        dialog.keep.setChecked(True)
+        click(dialog, "확인")
+
+    in_dialog(answer)
+    click(page, "예약 완료")
+    qtbot.waitUntil(lambda: status(lookout, task) is WatchStatus.ACTIVE)
+
+
+def test_watch_ends_if_nothing_better_is_left(lookout, site, qtbot):
+    """1순위의 시각이 이미 지났으면, 2순위를 예약한 뒤에 계속 볼 것이 없다."""
+    task = wish(site, "00:00", "20:30")
+    past_day, wanted = task.preference.priorities
+    past_day = past_day.model_copy(update={"dates": (TOMORROW - dt.timedelta(days=1),)})
+    wants = task.preference.model_copy(update={"priorities": (past_day, wanted)})
+    task = begin(lookout, qtbot, task.model_copy(update={"preference": wants}))
+    [slot] = lookout.context.watch(task.id).slots
+    lookout.window.watch._record_booking(task, slot, keep=True)
+    qtbot.waitUntil(lambda: status(lookout, task) is WatchStatus.FINISHED)
+    assert "모두 지나 감시를 끝냈습니다" in lookout.window.notice.text
+
+
+def test_watches_of_the_same_room_can_be_told_apart(lookout, site, qtbot):
+    page, day = lookout.window.watch, TOMORROW + dt.timedelta(days=1)
+    first = begin(lookout, qtbot, wish(site, "19:00", "20:30"))
+    item = first.preference.priorities[0].model_copy(update={"dates": (day,)})
+    wants = first.preference.model_copy(update={"priorities": (item,)})
+    second = begin(lookout, qtbot, wish(site, "19:00").model_copy(update={"preference": wants}))
+    names = [task_name(task) for task in (first, second)]
+    assert [line[0] for line in rows(page.table)] == names
+    assert names[0].endswith(short_day(TOMORROW))
+    assert names[1].endswith(short_day(day))
+    asked = []
+    in_dialog(lambda box: (asked.append(box.text()), click(box, "취소")))
+    page.select(second.id)
+    lookout.window.go_to("watch")
+    click(page, "삭제")
+    assert names[1] in asked[0]
+
+
 # 알림 ---------------------------------------------------------------------------
 
 
@@ -163,9 +264,9 @@ def test_cancellation_is_told_everywhere_and_opens_the_page(lookout, site, qtbot
     assert lookout.sounds.played == [AlertKind.AVAILABLE]
     title = tray.shown[0][0]
     assert "20:30 (2순위)" in title
-    assert title in window.notice.text
+    assert title in window.watch_notices.offer.text
     assert title in window.dashboard.alerts.item(0).text()
-    click(window.notice, "예약 페이지 열기")
+    click(window.watch_notices, "예약 페이지 열기")
     qtbot.waitUntil(lambda: len(lookout.opened) == 1)
     assert lookout.opened[0].startswith(site.base_url)
     assert str(TOMORROW) in lookout.opened[0]
@@ -190,38 +291,114 @@ def test_channels_that_cannot_work_are_told_and_recorded(lookout, site, qtbot):
     told = " ".join(past(lookout, 3))
     assert "작업 표시줄에 아이콘이 없어" in told
     assert "소리를 낼 장치가 없습니다." in told
-    assert "취소표가 나왔습니다" in lookout.window.notice.text
+    assert "취소표가 나왔습니다" in lookout.window.watch_notices.offer.text
     assert lookout.sounds.played == []
 
 
-def test_toast_opens_what_it_told(lookout, qtbot):
-    """Qt는 어느 알림을 눌렀는지 알려 주지 않는다. 뒤에 뜬 문제 알림이 예약 페이지를 가리면 안 된다."""
+def test_toast_never_opens_another_page(lookout, site, qtbot):
+    """Qt는 어느 알림을 눌렀는지 알려 주지 않는다. 함께 뜬 알림이 있으면 앱 창을 열어 고르게 한다."""
     window = lookout.window
     window.tray = FakeTray()
     window.go_to("logs")
+    task = begin(lookout, qtbot, wish(site, "19:00"))
 
-    def toast(url: str) -> None:
-        message = AlertMessage(
-            "1", "제목", "내용", WATCH_PROVIDER, task_id="작업" if url else "", url=url
-        )
+    def toast(place: str, task_id: str = task.id) -> None:
+        message = AlertMessage("1", "제목", "내용", WATCH_PROVIDER, task_id=task_id, url=place)
         lookout.tell(LocalAlert(ChannelId.DESKTOP, message))
 
-    page = f"{lookout.context.practice_sites[WATCH_PROVIDER]}/?product=lab"
-    toast(page)
-    toast("")
-    window._toast_action()
-    qtbot.waitUntil(lambda: lookout.opened == [page])
+    def opened_by_a_click() -> list[str]:
+        lookout.opened.clear()
+        window.hide()
+        window._toast_action()
+        qtbot.waitUntil(lambda: bool(lookout.opened) or window.isVisible())
+        return list(lookout.opened)
 
-    window._page_toasted -= 61
-    toast("")
-    window._toast_action()
-    assert window.watch.isVisible(), "오래된 알림 대신 멈춘 감시를 보여 줘야 한다"
+    def later() -> None:
+        shown, place = window._last_toast
+        window._last_toast = shown - TOASTS_TOGETHER, place
 
-    toast(page)
+    first, second = (f"{site.base_url}/?product=lab&date={day}" for day in (1, 2))
+    toast(first)
+    toast(first)
+    assert opened_by_a_click() == [first]
+    toast(second)
+    assert opened_by_a_click() == [], "앞의 알림을 눌렀을 수도 있는데 다른 날짜가 열렸다"
+    later()
+    toast(second)
+    assert opened_by_a_click() == [second]
     lookout.tell(AlertRaised("", AlertKind.ACTION, "좌석을 골라 주세요", ""))
+    assert opened_by_a_click() == []
+    later()
+    toast("", task_id="")
     window._toast_action()
-    qtbot.wait(100)
-    assert lookout.opened == [page], "다른 알림을 눌렀는데 취소표의 예약 페이지가 열렸다"
+    assert window.watch.isVisible(), "문제를 알리는 알림은 감시 화면을 연다"
+    later()
+    toast(first, task_id="지운 감시")
+    assert opened_by_a_click() == [], "이미 지운 감시의 주소가 열렸다"
+
+
+def test_best_of_several_openings_stays_in_sight(lookout, site, qtbot):
+    window, notices = lookout.window, lookout.window.watch_notices
+    near, far = TOMORROW, TOMORROW + dt.timedelta(days=1)
+    both = wish(site, "20:30", mode=MatchMode.ALL_AVAILABLE)
+    first = both.preference.priorities[0]
+    later = first.model_copy(update={"dates": (far,)})
+    wants = both.preference.model_copy(update={"priorities": (first, later)})
+    begin(lookout, qtbot, both.model_copy(update={"preference": wants}))
+    cancel(site, "20:30")
+    qtbot.waitUntil(lambda: "(1순위)" in notices.offer.text)
+    cancel(site, "20:30", far)
+    qtbot.waitUntil(lambda: "그 밖에 알림이 1건 더" in notices.offer.text)
+    assert "(1순위)" in notices.offer.text, "낮은 순위의 알림이 높은 순위를 덮었다"
+    window.notice.show_message("info", "받은 파일을 저장했습니다")
+    click(notices, "예약 페이지 열기")
+    qtbot.waitUntil(lambda: len(lookout.opened) == 1)
+    assert str(near) in lookout.opened[0]
+
+    site.app.sell(SlotApp.key("lab", near, "20:30"))
+    qtbot.waitUntil(lambda: "(2순위)" in notices.offer.text)
+    assert "그 밖에" not in notices.offer.text
+    click(notices, "닫기")
+    qtbot.wait(1200)
+    assert not notices.offer.isVisible(), "닫은 알림이 다시 떴다"
+
+
+def test_alert_goes_away_with_its_watch(lookout, site, qtbot):
+    notices = lookout.window.watch_notices
+    task = begin(lookout, qtbot, wish(site, "19:00"))
+    cancel(site, "19:00")
+    qtbot.waitUntil(notices.offer.isVisible)
+    lookout.context.bridge.finish_watch(task.id, "예약했습니다.")
+    qtbot.waitUntil(lambda: not notices.offer.isVisible())
+
+
+def test_problem_goes_away_when_it_is_solved(lookout, site, qtbot):
+    trouble = lookout.window.watch_notices.trouble
+    begin(lookout, qtbot, wish(site, "19:00"))
+    site.app.faults.add(Fault("error503", "/api/slots", 3))
+    qtbot.waitUntil(trouble.isVisible, timeout=20_000)
+    assert "3번 잇따라 실패했습니다" in trouble.text
+    qtbot.waitUntil(lambda: not trouble.isVisible(), timeout=20_000)
+
+
+def test_alert_can_be_used_while_editing(lookout, site, qtbot):
+    """편집 창이 떠 있는 동안 본 창의 단추는 눌리지 않는다."""
+    begin(lookout, qtbot, wish(site, "19:00"))
+
+    def answer(editor):
+        qtbot.waitUntil(editor.order.add_button.isEnabled)
+        click(editor, "추가")
+        cancel(site, "19:00")
+        qtbot.waitUntil(lambda: "예약 페이지 열기" in buttons(editor))
+        click(editor, "예약 페이지 열기")
+        qtbot.waitUntil(lambda: len(lookout.opened) == 1)
+        assert len(editor.order.values) == 1, "적던 것이 사라졌다"
+        click(editor, "취소")
+
+    in_dialog(answer)
+    lookout.context.edit_watch.emit(None)
+    assert lookout.window.watch_notices.offer.isVisible()
+    assert len(lookout.opened) == 1
 
 
 def test_open_slot_is_ready_to_be_booked(lookout, site, qtbot):
@@ -236,6 +413,9 @@ def test_open_slot_is_ready_to_be_booked(lookout, site, qtbot):
     assert picked() == "19:00"
     cancel(site, "20:30")
     qtbot.waitUntil(lambda: picked() == "20:30")
+    site.app.sell(SlotApp.key("lab", TOMORROW, "20:30"))
+    qtbot.waitUntil(lambda: rows(page.slots)[1][4] == "매진")
+    assert picked() == "20:30", "알린 회차에서 다른 회차로 옮겨 갔다"
     page.slots.selectRow(2)
     cancel(site, "19:00")
     qtbot.waitUntil(lambda: rows(page.slots)[0][4] == "예약 가능")
@@ -247,7 +427,7 @@ def test_problem_alert_leads_to_the_watch_page(lookout, qtbot):
     for channel in (ChannelId.APP, ChannelId.SOUND):
         lookout.tell(LocalAlert(channel, message))
     assert lookout.sounds.played == [AlertKind.PROBLEM]
-    click(lookout.window.notice, "감시 보기")
+    click(lookout.window.watch_notices, "감시 보기")
     assert lookout.window.watch.isVisible()
 
 
@@ -373,15 +553,29 @@ def test_practice_goes_from_the_editor_to_an_alert(desk, qtbot):
     assert desk.window.watch.isVisible()
     qtbot.waitUntil(lambda: len(desk.context.active_watches) == 1)
     assert desk.window.watch.chosen.task.id == desk.context.active_watches[0].id
-    qtbot.waitUntil(lambda: "취소표가 나왔습니다" in desk.window.notice.text, timeout=15_000)
+    notices = desk.window.watch_notices
+    qtbot.waitUntil(lambda: "취소표가 나왔습니다" in notices.offer.text, timeout=15_000)
     assert is_up(address)
 
     desk.window.go_to("practice")
     click(desk.window.practice, "연습 사이트 닫기")
     qtbot.waitUntil(lambda: desk.context.watches == ())
     qtbot.waitUntil(lambda: not is_up(address))
+    qtbot.waitUntil(lambda: not notices.offer.isVisible())
     assert not desk.window.watch.add_button.isEnabled()
     assert "오류" not in past(desk), "연습을 닫으면 가짜 오류가 남는다"
+
+
+def test_practice_site_answers_for_every_day_of_a_wish():
+    """며칠 치만 답하면, 여러 날을 넣은 연습은 확인하지 못한다는 알림으로 끝난다."""
+    server = open_watch_site(TOMORROW, 60)
+    try:
+        for days in (0, MOST_DAYS - 1):
+            day = TOMORROW + dt.timedelta(days=days)
+            query = SlotQuery(server.base_url, "lab", day)
+            assert MockEscapeSource(server.base_url).read(query).slots
+    finally:
+        server.stop()
 
 
 def test_leaving_the_app_closes_the_practice_site(desk, qtbot):
