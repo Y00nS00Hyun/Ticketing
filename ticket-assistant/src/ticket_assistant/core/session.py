@@ -157,7 +157,7 @@ class ReservationSession:
 
     @property
     def opened(self) -> bool:
-        """예약 페이지를 이미 열었는지."""
+        """예약 페이지를 열었는지. 다시 여는 동안에는 아니다."""
         return self._opened
 
     # 바깥에서 부르는 함수 --------------------------------------------------
@@ -172,6 +172,11 @@ class ReservationSession:
             self._set_observing(False)
         elif command is UserCommand.RESUME_OBSERVING:
             self._set_observing(self.can_observe)
+        elif command is UserCommand.REOPEN_PAGE:
+            # 여는 동안 또 누른 것까지 따르면, 방금 열린 화면을 다시 열어 대기 순서를 잃는다.
+            if self._opened:
+                self._opened = False
+                self._commands.put_nowait(command)
         else:
             self._commands.put_nowait(command)
 

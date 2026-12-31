@@ -19,8 +19,12 @@ from ticket_assistant.services.repository import Repository
 class LateClock:
     """PC 시계가 표준 시각보다 3초 늦다고 답한다."""
 
+    reachable = True
+
     async def measure(self):
-        return TimeSyncStatus(SyncLevel.WARNING, 3.0)
+        if self.reachable:
+            return TimeSyncStatus(SyncLevel.WARNING, 3.0)
+        return TimeSyncStatus(SyncLevel.UNKNOWN)
 
 
 @pytest.fixture
@@ -135,6 +139,17 @@ def test_login_in_use_is_erased_after_the_browser_closes(tmp_path, cookies, by):
         assert not paths.browser_profile.exists()
     finally:
         engine.stop()
+
+
+def test_failed_check_keeps_the_last_measurement(engine):
+    """30분마다 하는 확인이 오픈 직전에 한 번 실패했다고, PC 시계가 틀린 만큼 일찍 열면 안 된다."""
+    said = []
+    for reachable in (False, True, False):
+        engine._time_sync.reachable = reachable
+        said.append(engine.submit(engine.check_time()).result(5).message)
+    assert "PC 시계를 그대로" in said[0]
+    assert "전에 잰 오차" in said[2]
+    assert engine.clock.offset_seconds == 3.0
 
 
 def test_time_correction_follows_the_setting(engine):

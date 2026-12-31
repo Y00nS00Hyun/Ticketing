@@ -41,13 +41,27 @@ async def nap(clock: Clock, seconds: float, interrupt: Coroutine[Any, Any, objec
 
 
 class SystemClock:
-    """PC 시계에 측정한 오차를 더한 시각. 시스템 시계 자체는 바꾸지 않는다."""
+    """PC 시계에 측정한 오차를 더한 시각. 시스템 시계 자체는 바꾸지 않는다.
+
+    오차를 재고 나면 그때부터 흐른 시간으로 센다. 그사이 PC 시계를 맞춰도 오차를 두 번 더하지 않는다.
+    """
 
     def __init__(self) -> None:
         self.offset_seconds = 0.0
 
+    @property
+    def offset_seconds(self) -> float:
+        return self._offset
+
+    @offset_seconds.setter
+    def offset_seconds(self, seconds: float) -> None:
+        self._offset = seconds
+        self._start = time.time() + seconds - time.perf_counter()
+
     def now(self) -> dt.datetime:
-        return dt.datetime.now(KST) + dt.timedelta(seconds=self.offset_seconds)
+        if not self._offset:
+            return dt.datetime.now(KST)
+        return dt.datetime.fromtimestamp(self._start + time.perf_counter(), KST)
 
     async def sleep(self, seconds: float) -> None:
         await asyncio.sleep(max(0.0, seconds))
@@ -65,11 +79,14 @@ class TimeSyncStatus:
     level: SyncLevel
     offset_seconds: float | None = None
     """양수면 PC 시계가 표준 시각보다 느리다."""
+    kept: bool = False
+    """이번에는 재지 못해 전에 잰 오차를 이어서 쓰는지"""
 
     @property
     def message(self) -> str:
         if self.offset_seconds is None:
-            return "표준 시각 서버에 연결하지 못해 PC 시계를 그대로 씁니다."
+            instead = "전에 잰 오차를 이어서" if self.kept else "PC 시계를 그대로"
+            return f"표준 시각 서버에 연결하지 못해 {instead} 씁니다."
         gap = abs(self.offset_seconds)
         if gap < 0.05:
             return "PC 시계가 표준 시각과 맞습니다."

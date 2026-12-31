@@ -260,6 +260,7 @@ class Site:
     """'/busy'에는 503으로, '/slow'에는 gate가 열린 뒤에, 나머지에는 바로 답하는 서버.
 
     '/queue'는 바로 답하지만, 딸린 스크립트가 늦어 화면을 다 읽지 못한다.
+    '/keep'은 받은 화면을 한 시간 동안 다시 써도 된다고 하고, '/ask'는 바뀌었는지 물어보라고 한다.
     """
 
     def __init__(self) -> None:
@@ -277,10 +278,19 @@ class Site:
 
     async def _answer(self, reader, writer) -> None:
         path = (await reader.readline()).split()[1].decode()
+        headers = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
         self.asked.append(path)
         if path == "/slow":
             await self.gate.wait()
+        if "if-none-match" in headers:
+            writer.write(b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n")
+            writer.close()
+            return
         status = "503 Busy" if path == "/busy" else "200 OK"
+        status += {
+            "/keep": "\r\nCache-Control: max-age=3600",
+            "/ask": '\r\nCache-Control: no-cache\r\nETag: "1"',
+        }.get(path, "")
         body = '<p>120</p><script src="/slow"></script>' if path == "/queue" else "ok"
         writer.write(
             f"HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {len(body)}\r\n"
@@ -336,6 +346,18 @@ async def test_reloading_a_failed_page_takes_the_tab_over(browser):
         assert not await taken(browser)
         await by_hand(browser.tabs("a").main, "Page.reload")
         assert await taken(browser)
+
+
+@pytest.mark.parametrize("path", ["/keep", "/ask", "/plain"])
+@pytest.mark.parametrize("between", ["", "/login"], ids=["stayed", "went to log in"])
+async def test_the_site_is_asked_once_each_time(browser, path, between):
+    """오픈 때 로그인하며 받아 둔 옛 화면을 보여 주면 안 되고, 같은 것을 두 번 물어도 안 된다."""
+    async with Site() as site:
+        for _ in range(2):
+            assert (await browser.open("a", site.url + path)).status == 200
+            if between:
+                await browser.tabs("a").main.goto(site.url + between)
+        assert site.asked.count(path) == 2
 
 
 async def test_page_on_screen_counts_even_while_the_rest_is_loading(browser):

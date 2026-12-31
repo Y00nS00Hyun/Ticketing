@@ -216,6 +216,32 @@ async def test_slow_login_page_does_not_delay_the_opening():
     assert browser.opened == [MELON["reservation_url"]]
 
 
+async def test_pressing_reopen_again_while_it_opens_changes_nothing():
+    """답이 늦어 답답할 때 또 눌러도, 방금 열린 화면을 다시 열어 대기 순서를 잃지 않는다."""
+    browser = FakeBrowser()
+    session, _, _, _ = make_session(browser, starts_before=0)
+    running = asyncio.create_task(session.run())
+    await until(lambda: session.state is State.USER_SELECTION)
+    answered, answer = asyncio.Event(), browser.open
+
+    async def open_slowly(*args, **options):
+        await answered.wait()
+        return await answer(*args, **options)
+
+    browser.open = open_slowly
+    for _ in range(2):
+        for _ in range(2):
+            session.send(UserCommand.REOPEN_PAGE)
+        await asyncio.sleep(0.05)
+        assert not session.opened, "여는 동안에는 그 단추가 보이지 않아야 한다"
+    answered.set()
+    await until(lambda: session.opened)
+    await asyncio.sleep(0.05)
+    assert browser.opened == [MELON["reservation_url"]] * 2
+    session.stop("시험 끝")
+    await running
+
+
 async def test_page_is_not_opened_over_one_the_user_got_into():
     """앱이 다시 열기를 기다리는 사이에 사용자가 들어갔으면, 또 열어 대기열에서 밀어내지 않는다."""
     browser = FakeBrowser(200, 503)

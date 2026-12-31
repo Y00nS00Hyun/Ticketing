@@ -11,6 +11,7 @@ import threading
 import webbrowser
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -152,9 +153,12 @@ class Engine:
         return plans, self.watcher.pause_all("긴급 중단을 눌렀습니다.")
 
     async def check_time(self) -> TimeSyncStatus:
+        """표준 시각과의 차이를 재서 반영한다. 이번에 재지 못했으면 전에 잰 값을 둔다."""
         status = await self._time_sync.measure()
-        correct = self._settings.use_time_correction and status.offset_seconds is not None
-        self.clock.offset_seconds = (status.offset_seconds or 0.0) if correct else 0.0
+        if status.offset_seconds is None:
+            return replace(status, kept=self.clock.offset_seconds != 0)
+        if self._settings.use_time_correction:
+            self.clock.offset_seconds = status.offset_seconds
         return status
 
     async def restart_browser(self) -> None:
