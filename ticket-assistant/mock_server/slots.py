@@ -47,6 +47,7 @@ class SlotApp(ReservationApp):
         }
         self._to_cancel = self._sell_out()
         self._cancelled = 0
+        self._first_look: float | None = None
 
     @property
     def dates(self) -> list[dt.date]:
@@ -107,10 +108,10 @@ class SlotApp(ReservationApp):
     def _run_cancellations(self) -> None:
         """지난 시간만큼 취소표를 낸다."""
         every = self.scenario.cancel_every
-        if not every:
+        if not every or self._first_look is None:
             return
         with self.lock:
-            due = int((self.clock.now() - self.started_at) / every)
+            due = int((self.clock.now() - self._first_look) / every)
             while self._cancelled < due and any(self._to_cancel.values()):
                 self._cancelled += 1
                 for keys in self._to_cancel.values():
@@ -136,6 +137,8 @@ class SlotApp(ReservationApp):
         return product, date if date in dates else dates[0], size
 
     def _slots(self, product: Product, date: str) -> list[tuple[str, Resource]]:
+        if self._first_look is None:
+            self._first_look = self.clock.now()
         prefix = f"{product.id}|{date}|"
         found = [
             (r.key.removeprefix(prefix), r)

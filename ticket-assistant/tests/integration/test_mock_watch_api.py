@@ -54,6 +54,8 @@ def test_sold_out_evening_opens_one_by_one(serve):
     clock = ManualClock()
     server, source = serve(clock, sold_out_from=dt.time(17, 30), cancel_every=10)
     query = ask(server, day=BASE_DATE + dt.timedelta(days=1))
+    source.products()
+    clock.advance(100)  # 감시할 조건을 고르는 동안에는 풀리지 않는다
     assert times(source, query, SOLD_OUT) == ["17:30", "19:00", "20:30"]
     clock.advance(9)
     assert len(times(source, query, SOLD_OUT)) == 3
