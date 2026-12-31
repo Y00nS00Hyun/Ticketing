@@ -164,14 +164,19 @@ QDateTimeEdit[calendarPopup="true"]::drop-down {{ border: 0; width: 24px; }}
 QDateTimeEdit[calendarPopup="true"]::down-arrow {{ image: url(icons:chevron-down.svg);
   width: 12px; height: 12px; }}
 
-QCheckBox {{ spacing: 8px; }}
+QCheckBox, QRadioButton {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid #8D9893; border-radius: 4px;
   background: {SURFACE}; }}
 QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border-color: {PRIMARY}; }}
 QCheckBox::indicator:checked {{ background: {PRIMARY}; border-color: {PRIMARY}; image: url(icons:check.svg); }}
 QCheckBox::indicator:disabled {{ background: {BACKGROUND}; border-color: {LINE}; }}
 QCheckBox::indicator:checked:disabled {{ background: {DISABLED}; }}
-QCheckBox:disabled {{ color: {DISABLED}; }}
+QRadioButton::indicator {{ width: 16px; height: 16px; border: 1px solid #8D9893; border-radius: 9px;
+  background: {SURFACE}; }}
+QRadioButton::indicator:hover, QRadioButton::indicator:focus {{ border-color: {PRIMARY}; }}
+QRadioButton::indicator:checked {{ width: 8px; height: 8px; border: 5px solid {PRIMARY}; }}
+QRadioButton::indicator:disabled {{ background: {BACKGROUND}; border-color: {LINE}; }}
+QCheckBox:disabled, QRadioButton:disabled {{ color: {DISABLED}; }}
 
 QSlider {{ min-height: 24px; }}
 QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
