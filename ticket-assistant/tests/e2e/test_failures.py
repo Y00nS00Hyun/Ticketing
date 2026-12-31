@@ -50,12 +50,15 @@ async def test_reload_at_the_opening_does_not_lose_the_reservation_page(stage):
     await until(lambda: stage.state(plan) is State.WAITING_FOR_OPEN)
     page = await stage.browser.prepare(plan.id)
     await page.goto(server.base_url + "/login")
-    server.app.faults.add(Fault("delay", "/", times=1, seconds=5.0))
-    stage.skip_to_opening(plan, server, 0.2)
-    await until(lambda: server.hits("/") == 1)
-    await (await page.context.new_cdp_session(page)).send("Page.reload")
+    session = await page.context.new_cdp_session(page)
+    opened = []
+    page.on("request", lambda r: opened.append(r.url) if r.is_navigation_request() else None)
+    server.app.faults.add(Fault("delay", "/", times=1, seconds=20.0))
+    async with page.expect_request(server.base_url + "/"):
+        stage.skip_to_opening(plan, server, 0.2)
+    await session.send("Page.reload")
     await stage.reach(plan, State.USER_SELECTION)
-    assert server.hits("/") == 2
+    assert opened == [server.base_url + path for path in ("/", "/login", "/")]
 
 
 async def test_guidance_follows_the_reopened_page(stage):
@@ -70,14 +73,18 @@ async def test_guidance_follows_the_reopened_page(stage):
     await until(lambda: stage.seen.of(GuidanceChanged)[-1] == before)
 
 
-async def test_gives_up_when_the_server_stays_down(stage):
-    server = stage.serve("concert")
-    server.app.faults.add(Fault("error503", "/", times=99))
-    entry = await stage.finish(stage.start(server))
-    assert entry.final_state == State.FAILED
-    assert "3번 시도했지만" in entry.reason
+async def test_user_who_gets_in_after_the_app_gave_up_is_followed(stage):
+    """오픈 직후의 서버 오류가 길어져도, 사용자가 새로고침해 들어가면 이어서 따라간다."""
+    server = stage.serve("concert", require_login=False, popup=False)
+    server.app.faults.add(Fault("error503", "/", times=3))
+    plan = stage.start(server)
+    await until(lambda: "예약 페이지를 아직 열지 못했습니다" in stage.alerts(plan))
     await asyncio.sleep(0.5)
-    assert server.hits("/") == 3
+    assert server.hits("/") == 3, "스스로는 세 번까지만 연다"
+    pilot = await stage.pilot(plan)
+    await stage.browser.tabs(plan.id).main.reload()
+    await pilot.start_booking(popup=False)
+    await stage.reach(plan, State.SEAT_MAP_READY)
 
 
 @pytest.mark.parametrize("kind", ["blocked403", "limited429"])

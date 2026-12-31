@@ -5,9 +5,11 @@ import time
 from pathlib import Path
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from mock_server.catalog import create_server
 from mock_server.scenario import Scenario
+from tests.support import until
 from ticket_assistant.adapters import default_registry
 from ticket_assistant.adapters.base import PageAssessment, PageKind, Probe
 from ticket_assistant.adapters.generic import GenericAdapter
@@ -42,6 +44,16 @@ async def test_general_sites_are_read_from_visible_text(browser, name, kind):
     assert result.kind is kind
     if kind is PageKind.QUEUE:
         assert result.queue_position == 12_345
+
+
+async def test_pages_of_the_browser_itself_are_not_read(browser, unused_tcp_port):
+    """빈 탭이나 연결 실패 화면을 보고 사이트의 구조가 바뀌었다고 하면 안 된다."""
+    page = await browser.prepare("a")
+    assert await read_snapshot(page, GENERIC) is None
+    with pytest.raises(PlaywrightError):
+        await page.goto(f"http://127.0.0.1:{unused_tcp_port}/")
+    await until(lambda: page.url.startswith("chrome-error:"))
+    assert await read_snapshot(page, GENERIC) is None
 
 
 class ControlsAdapter(GenericAdapter):
