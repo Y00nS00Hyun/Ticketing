@@ -12,6 +12,7 @@ from PySide6.QtCore import QSize, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QListWidget,
@@ -41,6 +42,7 @@ from ticket_assistant.gui import theme
 from ticket_assistant.gui.analysis import AnalysisResult
 from ticket_assistant.gui.context import AppContext
 from ticket_assistant.gui.log_feed import LogFeed
+from ticket_assistant.gui.notices import NoticeBar, WatchNotices
 from ticket_assistant.gui.pages.browser import BrowserPage
 from ticket_assistant.gui.pages.dashboard import DashboardPage
 from ticket_assistant.gui.pages.event_history import WatchHistoryPage
@@ -55,7 +57,6 @@ from ticket_assistant.gui.pages.seat_map import SeatMapPage
 from ticket_assistant.gui.pages.settings import SettingsPage
 from ticket_assistant.gui.pages.slots import SlotsPage
 from ticket_assistant.gui.pages.watch_dashboard import WatchPage
-from ticket_assistant.gui.text import alert_line
 from ticket_assistant.gui.widgets import button, guard_wheel, label, open_at, row, set_role
 from ticket_assistant.models import AlertMessage, ChannelId, ReservationPlan, WatchTask
 from ticket_assistant.services.clock import ClockWatch, SyncLevel, TimeSyncStatus
@@ -70,8 +71,8 @@ TIME_RETRY_MS = 10_000
 """시각 확인이 실패했을 때 처음 다시 해 보기까지의 시간. 계속 안 되면 두 배씩 늘린다."""
 # 앱이 꺼져 있던 사이에 오픈 시각이 지났어도 이만큼까지는 이어서 연다.
 RESUME_LIMIT = dt.timedelta(minutes=5)
-TOAST_KEPT = 60.0
-"""문제를 알리는 데스크톱 알림이 떠도, 이만큼(초) 안에 뜬 취소표 알림은 눌러서 열 수 있다."""
+TOASTS_TOGETHER = 15.0
+"""이만큼(초) 안에 잇따라 뜬 데스크톱 알림은 함께 떠 있을 수 있다."""
 SHORTCUTS = (
     "dashboard",
     "schedule",
@@ -86,71 +87,12 @@ SHORTCUTS = (
 )
 """Ctrl+1부터 Ctrl+0까지로 여는 화면. 숫자가 모자라 나머지 화면에는 달지 않는다."""
 
-_NOTICE_COLORS = {
-    "info": (theme.PRIMARY_DARK, theme.PRIMARY_SOFT),
-    "attention": (theme.ATTENTION, theme.ATTENTION_SOFT),
-    "danger": (theme.DANGER, theme.DANGER_SOFT),
-}
 _ALERT_NOTICE = {
     AlertKind.BEFORE_OPEN: "info",
     AlertKind.OPENED: "info",
     AlertKind.ACTION: "attention",
     AlertKind.PROBLEM: "danger",
-    AlertKind.AVAILABLE: "attention",
 }
-
-
-class NoticeBar(QFrame):
-    """화면 위쪽의 한 줄 안내."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._text = label("", wrap=True)
-        self.plan_id = ""
-        """어느 예약의 알림인지. 그 예약이 다음 단계로 가면 지난 알림을 치운다."""
-        self._link = button("", self._follow, "quiet")
-        self._go: Callable[[], object] | None = None
-        close = button("닫기", self.hide, "quiet")
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(24, 7, 12, 7)
-        layout.addWidget(self._text, 1)
-        layout.addWidget(self._link)
-        layout.addWidget(close)
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self.hide)
-        self.hide()
-
-    @property
-    def text(self) -> str:
-        return self._text.text()
-
-    def show_message(
-        self,
-        kind: str,
-        text: str,
-        plan_id: str = "",
-        link: tuple[str, Callable[[], object]] | None = None,
-    ) -> None:
-        """link는 (단추의 글, 누르면 할 일)."""
-        self.plan_id = plan_id
-        name, self._go = link or ("", None)
-        self._link.setText(name)
-        self._link.setVisible(link is not None)
-        color, background = _NOTICE_COLORS[kind]
-        self.setStyleSheet(
-            f"NoticeBar {{ background: {background}; }} QLabel {{ color: {color}; }}"
-        )
-        self._text.setText(text)
-        self.show()
-        if kind == "info":
-            self._timer.start(8000)
-        else:
-            self._timer.stop()
-
-    def _follow(self) -> None:
-        if self._go is not None:
-            self._go()
 
 
 class MainWindow(QMainWindow):
@@ -173,9 +115,9 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._closed = False
         self._toast_action: Callable[[], object] = self.bring_up
-        """마지막으로 띄운 데스크톱 알림을 누르면 할 일"""
-        self._page_toasted = -TOAST_KEPT
-        """예약 페이지를 여는 알림을 마지막으로 띄운 때"""
+        """데스크톱 알림을 누르면 할 일"""
+        self._last_toast = -TOASTS_TOGETHER, ""
+        """마지막으로 띄운 데스크톱 알림. (띄운 때, 누르면 갈 곳)"""
 
         self.dashboard = DashboardPage(self.context)
         self.schedule = SchedulePage(self.context)
@@ -223,6 +165,9 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(0)
 
         self.notice = NoticeBar()
+        self.watch_notices = WatchNotices(self.context, self._show_watches)
+        self._notice_places = [self.watch_notices]
+        """취소표 알림을 보여 줄 곳. 편집 창이 떠 있는 동안에는 그 창에도 있다."""
         self.stop_button = button(
             "긴급 중단",
             self.emergency_stop,
@@ -236,6 +181,7 @@ class MainWindow(QMainWindow):
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
         right.addWidget(self._top_bar())
+        right.addWidget(self.watch_notices)
         right.addWidget(self.notice)
         right.addWidget(self.stack, 1)
         center = QWidget()
@@ -308,7 +254,6 @@ class MainWindow(QMainWindow):
         tray.setContextMenu(menu)
         clicked = QSystemTrayIcon.ActivationReason.Trigger
         tray.activated.connect(lambda reason: self.bring_up() if reason == clicked else None)
-        # Qt는 어느 알림을 눌렀는지 알려 주지 않는다. 마지막에 띄운 것으로 본다.
         tray.messageClicked.connect(lambda: self._toast_action())
         tray.show()
         return tray
@@ -354,8 +299,7 @@ class MainWindow(QMainWindow):
 
     def edit_plan(self, plan: ReservationPlan | None) -> None:
         editor = PlanEditor(self.context, plan, self)
-        editor.exec()
-        editor.deleteLater()  # 지우지 않으면 버튼에 연결된 함수가 붙들어 앱을 끌 때까지 남는다
+        self._run(editor)
         if editor.saved is not None:
             self.context.save_plan(editor.saved)
             self.dashboard.select(editor.saved.id)
@@ -365,12 +309,23 @@ class MainWindow(QMainWindow):
 
     def edit_watch(self, task: WatchTask | None) -> None:
         editor = WatchEditor(self.context, task, self)
-        editor.exec()
-        editor.deleteLater()
+        self._run(editor)
         if editor.saved is not None:
             self.context.save_watch(editor.saved, editor.start_requested)
             self.watch.select(editor.saved.id)
             self.go_to("watch")
+
+    def _run(self, editor: QDialog) -> None:
+        """편집 창을 띄우고 닫힐 때까지 기다린다.
+
+        그동안 본 창의 단추는 눌리지 않으므로, 취소표 알림은 편집 창에도 보여 준다.
+        """
+        notices = WatchNotices(self.context)
+        editor.layout().insertWidget(0, notices)
+        self._notice_places.append(notices)
+        editor.exec()
+        self._notice_places.remove(notices)
+        editor.deleteLater()  # 지우지 않으면 버튼에 연결된 함수가 붙들어 앱을 끌 때까지 남는다
 
     def resume_waiting(self) -> None:
         """지난번에 기다리던 예약과 감시를 이어 간다. 연습은 서버가 사라졌으므로 지운다."""
@@ -433,9 +388,21 @@ class MainWindow(QMainWindow):
                 self._toast(event.title, event.message)
 
     def _toast(
-        self, title: str, message: str, on_click: Callable[[], object] | None = None
+        self,
+        title: str,
+        message: str,
+        place: str = "",
+        on_click: Callable[[], object] | None = None,
     ) -> None:
-        """누르면 on_click을 한다. 주지 않으면 앱 창을 연다."""
+        """누르면 on_click을 해서 place로 간다. 주지 않으면 앱 창을 연다.
+
+        Qt는 어느 알림을 눌렀는지 알려 주지 않는다. 갈 곳이 다른 알림이 함께 떠 있을 수 있으면, 엉뚱한
+        예약 페이지를 여는 대신 앱 창을 연다. 거기 있는 알림 줄에서 고를 수 있다.
+        """
+        now, (shown, last) = time.monotonic(), self._last_toast
+        if place != last and now - shown < TOASTS_TOGETHER:
+            place, on_click = "", None
+        self._last_toast = now, place
         self._toast_action = on_click or self.bring_up
         if self.tray is not None:
             self.tray.showMessage(title, message, theme.app_icon(), 10_000)
@@ -463,32 +430,26 @@ class MainWindow(QMainWindow):
         problem = send(event.message)
         self.context.bridge.alert_done(event.channel, event.message.alert_id, problem)
 
-    def _booking_opener(self, message: AlertMessage) -> Callable[[], None]:
-        return partial(self.context.bridge.open_booking, message.provider, message.url)
-
     def _show_watch_notice(self, message: AlertMessage) -> str:
-        link = ("감시 보기", self._show_watches)
-        if message.url:
-            link = ("예약 페이지 열기", self._booking_opener(message))
-        self.notice.show_message(
-            "danger" if message.is_problem else _ALERT_NOTICE[AlertKind.AVAILABLE],
-            f"{message.title} — {alert_line(message)}",
-            link=link,
-        )
+        for place in self._notice_places:
+            place.tell(message)
         return ""
 
     def _show_watch_toast(self, message: AlertMessage) -> str:
         if self.tray is None:
             return "작업 표시줄에 아이콘이 없어 데스크톱 알림을 띄우지 못했습니다."
-        now = time.monotonic()
+
+        def open_page() -> None:
+            # 알림은 Windows의 알림 센터에 오래 남는다. 그사이 지운 감시의 주소는 열지 않는다.
+            if self.context.watch(message.task_id) is None:
+                self.bring_up()
+            else:
+                self.context.bridge.open_booking(message.provider, message.url)
+
         if message.url:
-            self._page_toasted = now
-            on_click: Callable[[], object] = self._booking_opener(message)
-        elif now - self._page_toasted < TOAST_KEPT:
-            on_click = self._toast_action
+            self._toast(message.title, message.body, message.url, open_page)
         else:
-            on_click = self._show_watches
-        self._toast(message.title, message.body, on_click)
+            self._toast(message.title, message.body, "watch", self._show_watches)
         return ""
 
     def _play_watch_sound(self, message: AlertMessage) -> str:
