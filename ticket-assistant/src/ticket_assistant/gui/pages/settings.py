@@ -201,7 +201,7 @@ class SettingsPage(Page):
         return card
 
     def _app_card(self) -> Card:
-        self.resume = QCheckBox("앱을 다시 열면 기다리던 예약 이어서 기다리기")
+        self.resume = QCheckBox("앱을 다시 열면 기다리던 예약과 감시 이어 가기")
         self.resume.clicked.connect(lambda checked: self._save(resume_armed_plans=checked))
         card = Card("앱")
         card.body.addWidget(self.resume)

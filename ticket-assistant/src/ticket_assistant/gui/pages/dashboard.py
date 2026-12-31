@@ -17,12 +17,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ticket_assistant.core.events import AlertKind, AlertRaised, Event
+from ticket_assistant.core.events import AlertKind, AlertRaised, Event, LocalAlert
 from ticket_assistant.core.session import UserCommand
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.gui import theme
 from ticket_assistant.gui.context import AppContext, LiveStatus
-from ticket_assistant.gui.text import conditions, moment_text
+from ticket_assistant.gui.text import alert_line, conditions, moment_text
 from ticket_assistant.gui.widgets import (
     Badge,
     Card,
@@ -35,7 +35,7 @@ from ticket_assistant.gui.widgets import (
     label,
     row,
 )
-from ticket_assistant.models import ReservationPlan, ReservationType
+from ticket_assistant.models import ChannelId, ReservationPlan, ReservationType
 from ticket_assistant.services.scheduler import format_remaining
 
 COMMAND_LABELS = {
@@ -388,10 +388,15 @@ class DashboardPage(Page):
     # 알림 -------------------------------------------------------------------
 
     def _note_alert(self, event: Event, _) -> None:
-        if not isinstance(event, AlertRaised):
-            return
-        item = QListWidgetItem(f"{self._context.now():%H:%M:%S}  {event.title}\n{event.message}")
-        if event.kind is AlertKind.PROBLEM:
+        if isinstance(event, AlertRaised):
+            self._add_alert(event.title, event.message, event.kind is AlertKind.PROBLEM)
+        elif isinstance(event, LocalAlert) and event.channel is ChannelId.APP:
+            message = event.message
+            self._add_alert(message.title, alert_line(message), message.is_problem)
+
+    def _add_alert(self, title: str, text: str, problem: bool) -> None:
+        item = QListWidgetItem(f"{self._context.now():%H:%M:%S}  {title}\n{text}")
+        if problem:
             item.setForeground(Qt.GlobalColor.darkRed)
         self.alerts.insertItem(0, item)
         while self.alerts.count() > 50:

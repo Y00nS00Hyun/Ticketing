@@ -169,6 +169,13 @@ class AppContext(QObject):
             if not refusal(self.registry, self.settings, provider, url)
         }
 
+    def set_practice_site(self, provider: str, url: str) -> None:
+        """취소표 감시를 연습할 사이트를 열었다. url이 비어 있으면 닫았다."""
+        self.practice_sites.pop(provider, None)
+        if url:
+            self.practice_sites[provider] = url
+        self.watches_changed.emit()
+
     def save_watch(self, task: WatchTask, start: bool = False) -> None:
         if start:
             self.watch_starting.emit(task)

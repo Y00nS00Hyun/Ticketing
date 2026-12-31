@@ -1,4 +1,4 @@
-"""연습하기: 이 PC 안의 모의 예약 사이트로 전체 과정을 직접 따라 해 본다."""
+"""연습하기: 이 PC 안의 모의 예약 사이트로 예약과 취소표 감시를 직접 따라 해 본다."""
 
 from __future__ import annotations
 
@@ -7,14 +7,18 @@ import importlib.util
 from typing import Any
 from uuid import uuid4
 
-from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QSpinBox
+from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QSpinBox, QWidget
 
 from ticket_assistant.gui.context import AppContext
 from ticket_assistant.gui.widgets import Card, Page, button, label, row
 from ticket_assistant.models import (
     NotificationPreferences,
     ReservationPlan,
+    ReservationPreference,
     ReservationType,
+    SlotPriority,
+    WatchProduct,
+    WatchTask,
 )
 
 KINDS = {
@@ -22,7 +26,34 @@ KINDS = {
     "escape": ("방탈출 (회차 고르기)", "mock_escape", ReservationType.TIME_SLOT_BASED),
     "booking": ("식당 (인원과 시간 고르기)", "mock_booking", ReservationType.CAPACITY_BASED),
 }
+WATCH = "watch"
+WATCH_PROVIDER = "mock_escape"
+WATCH_INTERVAL = 3
+"""연습에서는 오래 기다리지 않게 자주 묻는다(초). 이 PC 안의 사이트라서 괜찮다."""
 _SEAT_MAPS = (("버튼", "dom"), ("벡터 그림", "svg"), ("그림 한 장", "canvas"))
+
+
+_BOOKING_STEPS = (
+    "브라우저가 켜지고 로그인 화면이 열립니다. 아무 이름으로 로그인한 뒤, "
+    "앱에서 '로그인 완료'를 누릅니다.",
+    "대시보드에서 남은 시간을 보여 주고, 열리기 직전에 알림을 냅니다.",
+    "시각이 되면 앱이 예약 페이지를 한 번 엽니다. "
+    "예매 버튼, 보안문자, 좌석이나 시간, 결제는 브라우저에서 직접 누릅니다.",
+    "앱은 화면을 읽어 지금 단계와 할 일을 대시보드에 보여 줍니다.",
+)
+_WATCH_STEPS = (
+    "내일 저녁 회차가 모두 매진된 방탈출 사이트가 열리고, 바라는 회차를 순위대로 적는 창이 뜹니다.",
+    "'저장하고 감시 시작'을 누르면 앱이 몇 초마다 회차를 조회합니다. 브라우저는 켜지 않습니다.",
+    "정한 간격마다 취소표가 늦은 회차부터 하나씩 나옵니다. 우선순위에 따라 알림이 옵니다.",
+    "알림을 누르면 평소 쓰는 브라우저에서 그 날짜의 예약 페이지가 열립니다.",
+)
+
+
+def _guide(steps: tuple[str, ...]) -> Card:
+    card = Card("이렇게 진행됩니다")
+    for index, text in enumerate(steps, 1):
+        card.body.addWidget(label(f"{index}. {text}", wrap=True))
+    return card
 
 
 def practice_available() -> bool:
@@ -42,10 +73,15 @@ class PracticePage(Page):
         self.kind = QComboBox()
         for name, (title, *_) in KINDS.items():
             self.kind.addItem(title, name)
+        self.kind.addItem("취소표 감시 (매진된 회차 기다리기)", WATCH)
         self.seconds = QSpinBox()
         self.seconds.setRange(5, 600)
         self.seconds.setValue(30)
         self.seconds.setSuffix("초 뒤")
+        self.cancels = QSpinBox()
+        self.cancels.setRange(5, 600)
+        self.cancels.setValue(20)
+        self.cancels.setSuffix("초마다")
         self.party = QSpinBox()
         self.party.setRange(1, 4)
         self.party.setValue(2)
@@ -62,22 +98,27 @@ class PracticePage(Page):
         self.seat_map = QComboBox()
         for title, value in _SEAT_MAPS:
             self.seat_map.addItem(title, value)
-        self._seat_map_label = label("배치도 방식")
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(10)
         grid.setColumnStretch(2, 1)
-        for r, (name, widget) in enumerate(
+        self._shown_for: list[tuple[QWidget, set[str]]] = []
+        """(부품, 그 부품을 보여 줄 연습)"""
+        booking = set(KINDS)
+        for r, (name, widget, kinds) in enumerate(
             (
-                (label("무엇을 연습할까요"), self.kind),
-                (label("예약이 열리는 때"), self.seconds),
-                (label("인원"), self.party),
-                (label("앞에 있는 대기 인원"), self.queue),
-                (self._seat_map_label, self.seat_map),
+                ("무엇을 연습할까요", self.kind, {*booking, WATCH}),
+                ("예약이 열리는 때", self.seconds, booking),
+                ("취소표가 나오는 간격", self.cancels, {WATCH}),
+                ("인원", self.party, booking),
+                ("앞에 있는 대기 인원", self.queue, booking),
+                ("배치도 방식", self.seat_map, {"concert"}),
             )
         ):
-            grid.addWidget(name, r, 0)
+            title = label(name)
+            grid.addWidget(title, r, 0)
             grid.addWidget(widget, r, 1)
+            self._shown_for += [(title, kinds), (widget, kinds)]
         self.start_button = button("연습 시작", self.start, "primary")
         self.stop_button = button("연습 사이트 닫기", self.close_servers)
         self._address = label("", "muted", wrap=True)
@@ -88,40 +129,34 @@ class PracticePage(Page):
         card.body.addSpacing(4)
         card.body.addLayout(row(self.start_button, self.stop_button, self._address))
         self.layout_.addWidget(card)
-        guide = Card("이렇게 진행됩니다")
-        for index, text in enumerate(
-            (
-                "브라우저가 켜지고 로그인 화면이 열립니다. 아무 이름으로 로그인한 뒤, "
-                "앱에서 '로그인 완료'를 누릅니다.",
-                "대시보드에서 남은 시간을 보여 주고, 열리기 직전에 알림을 냅니다.",
-                "시각이 되면 앱이 예약 페이지를 한 번 엽니다. "
-                "예매 버튼, 보안문자, 좌석이나 시간, 결제는 브라우저에서 직접 누릅니다.",
-                "앱은 화면을 읽어 지금 단계와 할 일을 대시보드에 보여 줍니다.",
-            ),
-            1,
-        ):
-            guide.body.addWidget(label(f"{index}. {text}", wrap=True))
-        self.layout_.addWidget(guide)
+        for steps, kinds in ((_BOOKING_STEPS, booking), (_WATCH_STEPS, {WATCH})):
+            guide = _guide(steps)
+            self.layout_.addWidget(guide)
+            self._shown_for.append((guide, kinds))
+        self._shown_for += [(self.captcha, booking), (self.rivals, booking)]
         self.layout_.addStretch(1)
         self.kind.currentIndexChanged.connect(self._update)
         self._update()
 
     def _update(self) -> None:
-        seats = self.kind.currentData() == "concert"
-        self._seat_map_label.setVisible(seats)
-        self.seat_map.setVisible(seats)
+        for widget, kinds in self._shown_for:
+            widget.setVisible(self.kind.currentData() in kinds)
         self.stop_button.setEnabled(bool(self._servers))
         ready = practice_available()
         self.start_button.setEnabled(ready)
         if not ready:
             self._address.setText("이 설치본에는 연습용 사이트가 들어 있지 않습니다.")
 
-    def start(self) -> ReservationPlan:
+    def start(self) -> ReservationPlan | None:
+        """연습을 시작한다. 예약을 연습하면 그 예약을 돌려준다."""
+        name = self.kind.currentData()
+        if name == WATCH:
+            self._start_watching()
+            return None
         # 연습할 때만 필요하므로 여기서 불러온다.
         from mock_server.catalog import create_server
         from mock_server.scenario import Scenario
 
-        name = self.kind.currentData()
         title, provider, kind = KINDS[name]
         self._close(name)
         opens_in = float(self.seconds.value())
@@ -157,15 +192,57 @@ class PracticePage(Page):
         self._context.go_to.emit("dashboard")
         return plan
 
-    def _close(self, name: str) -> None:
+    def _start_watching(self) -> None:
+        """저녁 회차가 모두 매진된 사이트를 열고, 감시할 회차를 고르는 창을 띄운다."""
+        from mock_server.catalog import create_server
+        from mock_server.scenario import Scenario
+
+        self._close(WATCH)
+        tomorrow = self._context.now().date() + dt.timedelta(days=1)
+        # 로그인을 거치면 사이트가 주소에 있던 테마와 날짜를 잊어 다른 회차가 보인다.
+        scenario = Scenario(
+            require_login=False,
+            first_date=tomorrow,
+            sold_out_from=dt.time(17, 30),
+            cancel_every=float(self.cancels.value()),
+        )
+        server = create_server("escape", scenario).start()
+        self._servers[WATCH] = server
+        self._context.set_practice_site(WATCH_PROVIDER, server.base_url)
+        self._address.setText(f"{server.app.title}: {server.base_url}")
+        self._update()
+        room = server.app.products[0]
+        product = WatchProduct(id=room.id, branch=room.place, name=room.name)
+        wishes = tuple(
+            SlotPriority(product=product, dates=(tomorrow,), start=time)
+            for time in (dt.time(19, 0), dt.time(20, 30), dt.time(17, 30))
+        )
+        self._context.edit_watch.emit(
+            WatchTask(
+                preference=ReservationPreference(
+                    provider=WATCH_PROVIDER, site_url=server.base_url, priorities=wishes
+                ),
+                interval_seconds=WATCH_INTERVAL,
+            )
+        )
+
+    def _close(self, name: str, *, leaving: bool = False) -> None:
         if plan_id := self._plans.pop(name, ""):
             self._context.bridge.stop(plan_id)
             self._context.delete_plan(plan_id)
-        if server := self._servers.pop(name, None):
+        server = self._servers.pop(name, None)
+        if server is None:
+            return
+        if name == WATCH:
+            self._context.set_practice_site(WATCH_PROVIDER, "")
+            # 사이트가 먼저 사라지면 감시가 없는 주소에 묻고 실패했다고 알린다.
+            self._context.bridge.leave_site(server.base_url, server.stop)
+        if name != WATCH or leaving:
             server.stop()
 
-    def close_servers(self) -> None:
+    def close_servers(self, *, leaving: bool = False) -> None:
+        """leaving은 앱을 끝내는 중이라 엔진의 답을 기다릴 수 없다는 뜻이다."""
         for name in tuple(self._servers):
-            self._close(name)
+            self._close(name, leaving=leaving)
         self._address.setText("")
         self._update()
