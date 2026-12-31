@@ -10,16 +10,24 @@ from playwright.async_api import Error as PlaywrightError
 from tests.processes import SLOW_EXIT, browser_pids, frozen, is_running, kill, kill_browser
 from tests.support import Recorder, until
 from ticket_assistant.browser.manager import BrowserManager, BrowserOptions
-from ticket_assistant.core.errors import BrowserUnavailableError, NavigationFailedError
+from ticket_assistant.core.errors import (
+    BrowserUnavailableError,
+    NavigationFailedError,
+    NavigationInterruptedError,
+)
 from ticket_assistant.core.events import BrowserStatusChanged, EventBus, FileDownloaded
 
 PAGE = "data:text/html,<title>{0}</title><h1>{0}</h1>"
-
-
 HALF_A_FILE = (
     b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 1000\r\n"
     b"Content-Disposition: attachment; filename=ticket.pdf\r\n\r\n%PDF"
 )
+
+
+async def title_of(page) -> str:
+    """앱은 답이 온 것까지만 기다린다. 제목은 화면을 다 읽은 뒤에 본다."""
+    await page.wait_for_load_state("domcontentloaded")
+    return await page.title()
 
 
 @contextlib.asynccontextmanager
@@ -78,8 +86,8 @@ async def test_each_plan_keeps_its_own_tab(browser):
     assert first is not second
     await browser.open("a", PAGE.format("three"))
     assert browser.tabs("a").main is first
-    assert await first.title() == "three"
-    assert await second.title() == "two"
+    assert await title_of(first) == "three"
+    assert await title_of(second) == "two"
 
 
 async def test_popup_becomes_the_active_page_until_it_closes(browser):
@@ -172,7 +180,7 @@ async def test_killed_browser_is_noticed_and_can_be_reopened(browser):
     assert browser.tabs("a").main is None
     assert seen.of(BrowserStatusChanged)[-1].message == "브라우저가 닫혔습니다."
     await browser.open("a", PAGE.format("after"))
-    assert await browser.tabs("a").main.title() == "after"
+    assert await title_of(browser.tabs("a").main) == "after"
 
 
 async def test_dead_driver_is_noticed_and_replaced(browser):
@@ -185,7 +193,7 @@ async def test_dead_driver_is_noticed_and_replaced(browser):
     await until(lambda: bool(lost), SLOW_EXIT)
     assert not browser.running
     await browser.open("a", PAGE.format("after"))
-    assert await browser.tabs("a").main.title() == "after"
+    assert await title_of(browser.tabs("a").main) == "after"
     # 드라이버를 잃은 브라우저는 스스로 닫히지만, PC가 바쁘면 1분 넘게 걸려 기다리지 않는다.
     for pid in old:
         kill(pid)
@@ -204,7 +212,7 @@ async def test_frozen_program_does_not_hold_up_the_app(browser, monkeypatch, nam
         assert time.perf_counter() - started < 5
         assert not browser.running
         await browser.open("a", PAGE.format("two"))
-        assert await browser.tabs("a").main.title() == "two"
+        assert await title_of(browser.tabs("a").main) == "two"
     # 먼저 있던 브라우저는 드라이버가 끝내고, 드라이버도 스스로 끝난다.
     await until(lambda: not any(map(is_running, pids.values())), SLOW_EXIT)
 
@@ -237,7 +245,7 @@ async def test_crashed_tab_is_replaced_when_reopened(browser):
     assert browser.running
     await browser.open("a", PAGE.format("after"))
     assert browser.tabs("a").main is not page
-    assert await browser.tabs("a").main.title() == "after"
+    assert await title_of(browser.tabs("a").main) == "after"
 
 
 async def test_unreachable_server_and_timeout_are_navigation_failures(browser, unused_tcp_port):
@@ -246,6 +254,106 @@ async def test_unreachable_server_and_timeout_are_navigation_failures(browser, u
     async with silent_server() as url:
         with pytest.raises(NavigationFailedError, match="늦어"):
             await browser.open("a", url, timeout_ms=300)
+
+
+class Site:
+    """'/busy'에는 503으로, '/slow'에는 gate가 열린 뒤에, 나머지에는 바로 답하는 서버.
+
+    '/queue'는 바로 답하지만, 딸린 스크립트가 늦어 화면을 다 읽지 못한다.
+    """
+
+    def __init__(self) -> None:
+        self.gate = asyncio.Event()
+        self.asked: list[str] = []
+
+    async def __aenter__(self) -> "Site":
+        self._server = await asyncio.start_server(self._answer, "127.0.0.1", 0)
+        self.url = f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
+        return self
+
+    async def __aexit__(self, *_) -> None:
+        self.gate.set()
+        self._server.close()
+
+    async def _answer(self, reader, writer) -> None:
+        path = (await reader.readline()).split()[1].decode()
+        self.asked.append(path)
+        if path == "/slow":
+            await self.gate.wait()
+        status = "503 Busy" if path == "/busy" else "200 OK"
+        body = '<p>120</p><script src="/slow"></script>' if path == "/queue" else "ok"
+        writer.write(
+            f"HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {len(body)}\r\n"
+            f"Connection: close\r\n\r\n{body}".encode()
+        )
+        writer.close()
+
+
+async def by_hand(page, action: str, **options) -> None:
+    """사용자가 F5나 주소창을 쓸 때와 같은 길로 탭을 움직인다."""
+    session = await page.context.new_cdp_session(page)
+    await session.send(action, options)
+
+
+async def taken(browser) -> bool:
+    try:
+        await asyncio.wait_for(browser.taken("a"), 1)
+    except TimeoutError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize(
+    ("before", "action", "moved"),
+    [
+        ("/login", "Page.reload", False),
+        ("/login", "Page.stopLoading", False),
+        ("/login", "Page.navigate", True),
+        ("/slow", "Page.reload", True),
+    ],
+    ids=["reload", "stop", "another address", "reload of the reservation page"],
+)
+async def test_reload_is_told_apart_from_going_elsewhere(browser, before, action, moved):
+    """여는 사이의 새로고침은 그전 화면을 다시 부른다. 그때는 예약 페이지를 다시 열어 줘야 한다."""
+    async with Site() as site:
+        site.gate.set()
+        await browser.open("a", site.url + before)
+        page = browser.tabs("a").main
+        site.gate.clear()
+        site.asked.clear()
+        opening = asyncio.create_task(browser.open("a", site.url + "/slow"))
+        await until(lambda: "/slow" in site.asked)
+        address = {"url": site.url + "/other"} if action == "Page.navigate" else {}
+        await by_hand(page, action, **address)
+        with pytest.raises(NavigationInterruptedError):
+            await opening
+        assert await taken(browser) is moved
+
+
+async def test_reloading_a_failed_page_takes_the_tab_over(browser):
+    async with Site() as site:
+        assert (await browser.open("a", site.url + "/busy")).status == 503
+        assert not await taken(browser)
+        await by_hand(browser.tabs("a").main, "Page.reload")
+        assert await taken(browser)
+
+
+async def test_page_on_screen_counts_even_while_the_rest_is_loading(browser):
+    """대기 번호가 떴는데 딸린 파일이 늦다고 다시 열면, 줄을 처음부터 다시 서게 된다."""
+    async with Site() as site:
+        result = await browser.open("a", site.url + "/queue", timeout_ms=3000)
+        assert result.status == 200
+        assert await browser.tabs("a").main.inner_text("p") == "120"
+
+
+async def test_page_that_arrives_after_the_time_limit_is_kept(browser):
+    async with Site() as site:
+        await browser.open("a", site.url + "/login")
+        with pytest.raises(NavigationFailedError, match="늦어"):
+            await browser.open("a", site.url + "/slow", timeout_ms=500)
+        assert not await taken(browser)
+        site.gate.set()
+        assert await taken(browser)
 
 
 async def test_missing_browser_is_explained(tmp_path, monkeypatch):

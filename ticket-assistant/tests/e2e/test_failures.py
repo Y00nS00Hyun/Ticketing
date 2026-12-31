@@ -7,9 +7,10 @@ import pytest
 
 from mock_server.autopilot import Autopilot
 from mock_server.scenario import Fault
+from tests.e2e.stage import Stage
 from tests.processes import SLOW_EXIT, kill_browser
 from tests.support import until
-from ticket_assistant.core.events import AlertKind, SessionFinished
+from ticket_assistant.core.events import AlertKind, GuidanceChanged, SessionFinished
 from ticket_assistant.core.session import UserCommand
 from ticket_assistant.core.state_machine import State
 
@@ -23,6 +24,50 @@ async def test_temporary_failure_is_retried(stage, kind):
     assert server.hits("/") == 3
     await (await stage.pilot(plan)).start_booking(popup=False)
     await stage.reach(plan, State.SEAT_MAP_READY)
+
+
+async def test_page_the_user_reloaded_into_is_left_alone(tmp_path):
+    stage = Stage(tmp_path, retry_delay=2.0)
+    try:
+        server = stage.serve("concert", require_login=False, popup=False)
+        server.app.faults.add(Fault("error503", "/", times=1))
+        plan = stage.start(server)
+        await until(lambda: server.hits("/") == 1)
+        page = stage.browser.tabs(plan.id).main
+        await until(lambda: any("다시 엽니다" in e.message for e in stage.seen.of(GuidanceChanged)))
+        await page.reload()
+        await until(lambda: "예약 버튼이 열렸습니다" in stage.alerts(plan))
+        await asyncio.sleep(2.5)
+        assert server.hits("/") == 2, "사용자가 들어간 화면을 앱이 다시 열었다"
+    finally:
+        await stage.close()
+
+
+async def test_reload_at_the_opening_does_not_lose_the_reservation_page(stage):
+    """로그인 화면에서 F5를 누르면 여는 일이 끊기고 로그인 화면으로 돌아간다. 앱이 다시 열어 준다."""
+    server = stage.serve("escape", opens_in=600, require_login=False)
+    plan = stage.start(server)
+    await until(lambda: stage.state(plan) is State.WAITING_FOR_OPEN)
+    page = await stage.browser.prepare(plan.id)
+    await page.goto(server.base_url + "/login")
+    server.app.faults.add(Fault("delay", "/", times=1, seconds=5.0))
+    stage.skip_to_opening(plan, server, 0.2)
+    await until(lambda: server.hits("/") == 1)
+    await (await page.context.new_cdp_session(page)).send("Page.reload")
+    await stage.reach(plan, State.USER_SELECTION)
+    assert server.hits("/") == 2
+
+
+async def test_guidance_follows_the_reopened_page(stage):
+    """다시 연 화면이 전과 같아도 '몇 초 뒤 다시 엽니다'에 머물지 않는다."""
+    server = stage.serve("concert", require_login=False)
+    plan = stage.start(server)
+    await until(lambda: "예약 버튼이 열렸습니다" in stage.alerts(plan))
+    before = stage.seen.of(GuidanceChanged)[-1]
+    server.app.faults.add(Fault("error503", "/", times=1))
+    stage.send(plan, UserCommand.REOPEN_PAGE)
+    await until(lambda: server.hits("/") == 3)
+    await until(lambda: stage.seen.of(GuidanceChanged)[-1] == before)
 
 
 async def test_gives_up_when_the_server_stays_down(stage):
