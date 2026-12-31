@@ -161,7 +161,17 @@ def cancel(site: MockServer, time: str) -> None:
 
 def in_dialog(action: Callable[[QWidget], object]) -> None:
     """곧 뜰 창(모달)에서 할 일을 맡겨 둔다. 창을 띄우는 함수는 창이 닫혀야 돌아온다."""
-    QTimer.singleShot(200, lambda: action(QApplication.activeModalWidget()))
+
+    def act() -> None:
+        dialog = QApplication.activeModalWidget()
+        try:
+            action(dialog)
+        except BaseException:
+            if dialog is not None:
+                dialog.close()  # 창이 남으면 실패한 시험이 끝나지 않는다.
+            raise
+
+    QTimer.singleShot(200, act)
 
 
 def buttons(root: QWidget) -> dict[str, QPushButton]:
