@@ -63,9 +63,18 @@ def label(text: str = "", role: str = "", *, wrap: bool = False) -> QLabel:
 
 
 def set_role(widget: QWidget, role: str) -> None:
-    """스타일시트가 바뀐 역할을 다시 읽게 한다."""
-    if widget.property("role") != role:
-        widget.setProperty("role", role)
+    _restyle(widget, "role", role)
+
+
+def set_kind(widget: QPushButton, kind: str) -> None:
+    """이미 만든 단추의 모양을 바꾼다."""
+    _restyle(widget, "kind", kind)
+
+
+def _restyle(widget: QWidget, name: str, value: str) -> None:
+    """스타일시트가 바뀐 값을 다시 읽게 한다."""
+    if widget.property(name) != value:
+        widget.setProperty(name, value)
         widget.style().unpolish(widget)
         widget.style().polish(widget)
 
@@ -309,6 +318,7 @@ class Table(_EmptyText, QTableWidget):
 
     def __init__(self, name: str, headers: Sequence[str], stretch: int, empty: str = "") -> None:
         super().__init__(0, len(headers))
+        self._stretch = stretch
         self._content: tuple = ()
         self._rows: tuple[int, int] | None = None
         self.empty_text = empty
@@ -321,11 +331,17 @@ class Table(_EmptyText, QTableWidget):
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        # 칸은 화살표로 옮긴다. Tab까지 칸을 옮기면 키보드로는 표를 벗어날 수 없다.
+        self.setTabKeyNavigation(False)
         header = self.horizontalHeader()
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setHighlightSections(False)
+        self._fit_columns()
+
+    def _fit_columns(self) -> None:
+        header = self.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(self._stretch, QHeaderView.ResizeMode.Stretch)
 
     def fit_rows(self, least: int, most: int) -> None:
         """높이를 줄 수에 맞춘다. most보다 많으면 표 안에서 스크롤한다."""
@@ -355,16 +371,23 @@ class Table(_EmptyText, QTableWidget):
     def _rebuild(self, rows: Sequence[Sequence[str]], keys: Sequence[str] | None) -> None:
         chosen = self.chosen_key()
         blocked = self.blockSignals(True)
+        # 폭을 글에 맞추는 칸은 글이 하나 바뀔 때마다 모든 줄을 다시 잰다. 다 채운 뒤에 한 번만 잰다.
+        self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.setRowCount(len(rows))
         for r, values in enumerate(rows):
             for c, value in enumerate(values):
-                self.setItem(r, c, QTableWidgetItem(value))
-            if keys is not None:
-                self.item(r, 0).setData(Qt.ItemDataRole.UserRole, keys[r])
+                item = QTableWidgetItem(value)
+                if keys is not None and c == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, keys[r])
+                self.setItem(r, c, item)
+        self._fit_columns()
         self._fit()
         self.clearSelection()
         if keys is not None and chosen in keys:
+            # 고른 줄을 다시 고르느라, 사용자가 넘겨 보던 자리에서 튀지 않게 한다.
+            self.setAutoScroll(False)
             self.selectRow(keys.index(chosen))
+            self.setAutoScroll(True)
         self.blockSignals(blocked)
 
     def chosen_key(self) -> str:
@@ -455,6 +478,12 @@ class OrderedList(QWidget):
     def values(self) -> list:
         return [self.view.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.view.count())]
 
+    @property
+    def chosen(self) -> int:
+        """고른 줄. 없으면 -1. 키보드로 목록에 들어오기만 한 줄은 고른 것이 아니다."""
+        found = self.view.selectedIndexes()
+        return found[0].row() if found else -1
+
     def set_values(self, values: Sequence) -> None:
         self.view.clear()
         for value in values:
@@ -479,22 +508,31 @@ class OrderedList(QWidget):
             self._renew()
 
     def replace(self) -> None:
-        item, value = self.view.currentItem(), self._read()
-        if item is not None and value is not None and value not in self.values:
-            item.setData(Qt.ItemDataRole.UserRole, value)
+        index, value = self.chosen, self._read()
+        if index >= 0 and value is not None and value not in self.values:
+            self.view.item(index).setData(Qt.ItemDataRole.UserRole, value)
             self._renew()
 
     def _remove(self) -> None:
-        if (index := self.view.currentRow()) >= 0:
+        if (index := self.chosen) >= 0:
             self.view.takeItem(index)
             self._renew()
 
     def _move(self, step: int) -> None:
-        index = self.view.currentRow()
+        index = self.chosen
         if index >= 0 and 0 <= index + step < self.view.count():
+            # 줄을 뺐다 넣는 사이 옆줄이 잠깐 골라진다. 그것을 알리면 입력칸에 적던 값이 바뀐다.
+            blocked = self.view.blockSignals(True)
             self.view.insertItem(index + step, self.view.takeItem(index))
             self.view.setCurrentRow(index + step)
+            self.view.blockSignals(blocked)
             self._renew()
+
+
+def open_at(window: QWidget, width: int, height: int) -> None:
+    """창의 처음 크기. 작은 화면에서는 제목 줄과 맨 아래 단추까지 보이도록 줄인다."""
+    room = window.screen().availableSize()
+    window.resize(min(width, room.width() - 40), min(height, room.height() - 60))
 
 
 def date_edit(day: dt.date) -> QDateEdit:
