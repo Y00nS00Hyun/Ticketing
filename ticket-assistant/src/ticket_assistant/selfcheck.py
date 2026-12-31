@@ -32,13 +32,17 @@ from ticket_assistant.core.state_machine import State
 from ticket_assistant.engine import Engine
 from ticket_assistant.gui.log_feed import LogFeed
 from ticket_assistant.gui.main_window import MainWindow
+from ticket_assistant.gui.pages.practice import WATCH_PROVIDER, open_watch_site, suggest_watch
 from ticket_assistant.gui.theme import apply_theme
 from ticket_assistant.models import (
+    AlertStatus,
+    ChannelId,
     NotificationPreferences,
     ReservationPlan,
     ReservationType,
     SeatPreferences,
 )
+from ticket_assistant.repositories import EventRepository
 from ticket_assistant.services.opening_rules import seed_opening_rules
 from ticket_assistant.services.repository import Repository
 from ticket_assistant.vision import SeatDetector, SeatRanker, load_image
@@ -114,6 +118,32 @@ class _Bench:
             self.main.go_to(name)
             _expect(not self.main.grab().isNull(), f"'{name}' 화면을 그리지 못했습니다.")
 
+    def watch(self) -> None:
+        """매진된 회차를 조회하고, 풀리면 화면에 알리고 기록하는 데까지. 브라우저는 쓰지 않는다."""
+        context, events = self.main.context, EventRepository(self.repository)
+        tomorrow = context.now().date() + dt.timedelta(days=1)
+        server = open_watch_site(tomorrow, cancel_every=1)
+        try:
+            context.set_practice_site(WATCH_PROVIDER, server.base_url)
+            task = suggest_watch(server, tomorrow)
+            task = task.model_copy(update={"channels": (ChannelId.APP,), "interval_seconds": 1})
+            context.save_watch(task, start=True)
+
+            def told() -> bool:
+                return any(line.alert for line in events.history(statuses=(AlertStatus.SENT,)))
+
+            def note() -> str:
+                report = context.watch(task.id)
+                return report.note if report else ""
+
+            self._wait_until(told, "취소표 알림", note)
+            left: list[bool] = []
+            context.bridge.leave_site(server.base_url, lambda: left.append(True))
+            self._wait_until(lambda: left, "감시 지우기", note)
+        finally:
+            context.set_practice_site(WATCH_PROVIDER, "")
+            server.stop()
+
     def reservation(self) -> None:
         """기다리기, 브라우저 켜기, 페이지 열기, 화면 읽기, 기록까지 한 번에 지나간다."""
         context = self.main.context
@@ -142,11 +172,19 @@ class _Bench:
         _expect(final == State.COMPLETED, f"예약이 {final} 상태로 끝났습니다.")
 
     def _wait_for(self, plan: ReservationPlan, done: Callable[[], object], what: str) -> None:
-        deadline = time.monotonic() + WAIT_SECONDS
-        while not done():
+        def going_well() -> object:
             live = self.main.context.live(plan.id)
             _expect(live.state not in (State.FAILED, State.STOPPED), f"{what}: {live.message}")
-            _expect(time.monotonic() < deadline, f"{what}: 제때 끝나지 않았습니다. {live.message}")
+            return done()
+
+        self._wait_until(going_well, what, lambda: self.main.context.live(plan.id).message)
+
+    def _wait_until(
+        self, done: Callable[[], object], what: str, situation: Callable[[], str]
+    ) -> None:
+        deadline = time.monotonic() + WAIT_SECONDS
+        while not done():
+            _expect(time.monotonic() < deadline, f"{what}: 제때 끝나지 않았습니다. {situation()}")
             self.app.processEvents()
             time.sleep(0.01)
 
@@ -210,6 +248,7 @@ def run_self_check(report: Path) -> int:
                 ("저장소", bench.storage),
                 ("좌석 배치도 분석", bench.seats),
                 ("모든 화면", bench.window),
+                ("취소표 감시", bench.watch),
                 ("브라우저와 모의 예약", bench.reservation),
             )
         )

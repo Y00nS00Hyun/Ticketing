@@ -56,6 +56,38 @@ def _guide(steps: tuple[str, ...]) -> Card:
     return card
 
 
+def open_watch_site(day: dt.date, cancel_every: float) -> Any:
+    """저녁 회차가 모두 매진된 사이트를 연다. 회차를 보기 시작하면 그 간격(초)마다 하나씩 풀린다."""
+    # 연습할 때만 필요하므로 여기서 불러온다.
+    from mock_server.catalog import create_server
+    from mock_server.scenario import Scenario
+
+    # 로그인을 거치면 사이트가 주소에 있던 테마와 날짜를 잊어 다른 회차가 보인다.
+    scenario = Scenario(
+        require_login=False,
+        first_date=day,
+        sold_out_from=dt.time(17, 30),
+        cancel_every=cancel_every,
+    )
+    return create_server("escape", scenario).start()
+
+
+def suggest_watch(server: Any, day: dt.date) -> WatchTask:
+    """open_watch_site()로 연 사이트에서 저녁 회차를 바라는 감시 작업."""
+    room = server.app.products[0]
+    product = WatchProduct(id=room.id, branch=room.place, name=room.name)
+    wishes = tuple(
+        SlotPriority(product=product, dates=(day,), start=time)
+        for time in (dt.time(19, 0), dt.time(20, 30), dt.time(17, 30))
+    )
+    return WatchTask(
+        preference=ReservationPreference(
+            provider=WATCH_PROVIDER, site_url=server.base_url, priorities=wishes
+        ),
+        interval_seconds=WATCH_INTERVAL,
+    )
+
+
 def practice_available() -> bool:
     return importlib.util.find_spec("mock_server") is not None
 
@@ -195,37 +227,14 @@ class PracticePage(Page):
 
     def _start_watching(self) -> None:
         """저녁 회차가 모두 매진된 사이트를 열고, 감시할 회차를 고르는 창을 띄운다."""
-        from mock_server.catalog import create_server
-        from mock_server.scenario import Scenario
-
         self._close(WATCH)
         tomorrow = self._context.now().date() + dt.timedelta(days=1)
-        # 로그인을 거치면 사이트가 주소에 있던 테마와 날짜를 잊어 다른 회차가 보인다.
-        scenario = Scenario(
-            require_login=False,
-            first_date=tomorrow,
-            sold_out_from=dt.time(17, 30),
-            cancel_every=float(self.cancels.value()),
-        )
-        server = create_server("escape", scenario).start()
+        server = open_watch_site(tomorrow, float(self.cancels.value()))
         self._servers[WATCH] = server
         self._context.set_practice_site(WATCH_PROVIDER, server.base_url)
         self._address.setText(f"{server.app.title}: {server.base_url}")
         self._update()
-        room = server.app.products[0]
-        product = WatchProduct(id=room.id, branch=room.place, name=room.name)
-        wishes = tuple(
-            SlotPriority(product=product, dates=(tomorrow,), start=time)
-            for time in (dt.time(19, 0), dt.time(20, 30), dt.time(17, 30))
-        )
-        self._context.edit_watch.emit(
-            WatchTask(
-                preference=ReservationPreference(
-                    provider=WATCH_PROVIDER, site_url=server.base_url, priorities=wishes
-                ),
-                interval_seconds=WATCH_INTERVAL,
-            )
-        )
+        self._context.edit_watch.emit(suggest_watch(server, tomorrow))
 
     def _close(self, name: str, *, leaving: bool = False) -> None:
         if plan_id := self._plans.pop(name, ""):
