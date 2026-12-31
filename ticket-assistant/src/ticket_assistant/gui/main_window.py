@@ -196,6 +196,7 @@ class MainWindow(QMainWindow):
         self.tray = self._make_tray()
         self.context.notice.connect(lambda kind, text: self.notice.show_message(kind, text))
         self.context.go_to.connect(self.go_to)
+        self.context.chosen.connect(self.dashboard.select)
         self.context.edit_plan.connect(self.edit_plan)
         self.context.bridge.happened.connect(self._on_event)
         self.seat_map.analyzer.finished.connect(self._share_colors)
@@ -383,7 +384,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         waiting = len(self.context.active_plans)
         # 앱이 연 브라우저는 앱과 함께 닫힌다. 결제하던 창이 말없이 사라지면 안 된다.
-        browsing = any(tab.url != "about:blank" for tab in self.browser.status.tabs)
+        browsing = bool(self.context.pages)
         if (waiting or browsing) and not self._quitting:
             choice = self._ask_closing(waiting, browsing)
             if choice != "quit":

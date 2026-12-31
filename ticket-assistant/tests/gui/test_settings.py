@@ -49,6 +49,18 @@ def test_browser_kind_reaches_the_engine(desk, page, qtbot):
     qtbot.waitUntil(lambda: desk.engine.browser._options.kind is BrowserKind.EDGE)
 
 
+def test_error_while_applying_is_not_lost(desk, page, qtbot, monkeypatch, caplog):
+    """로그인 정보를 지우지 못했는데 지운 것처럼 보이면 안 된다."""
+
+    async def fail() -> None:
+        raise OSError("지울 수 없음")
+
+    monkeypatch.setattr(desk.engine, "_forget_login", fail)
+    page.keep_login.click()
+    qtbot.waitUntil(lambda: "처리하지 못했습니다" in desk.window.notice.text)
+    assert "지울 수 없음" in caplog.text
+
+
 def test_choices_survive_a_restart(tmp_path, qapp):
     first = Desk(tmp_path)
     page = first.window.settings_page

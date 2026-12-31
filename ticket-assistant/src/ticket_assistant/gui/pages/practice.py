@@ -154,6 +154,7 @@ class PracticePage(Page):
         self._context.start(plan)
         self._address.setText(f"{server.app.title}: {server.base_url}")
         self._update()
+        self._context.chosen.emit(plan.id)
         self._context.go_to.emit("dashboard")
         return plan
 

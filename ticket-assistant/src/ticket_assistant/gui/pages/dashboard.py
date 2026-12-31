@@ -32,6 +32,7 @@ from ticket_assistant.gui.widgets import (
     StageTrack,
     Table,
     button,
+    confirm,
     label,
     row,
 )
@@ -225,7 +226,7 @@ class Board(QFrame):
             ]
         bridge, flags = self._context.bridge, status.flags
         entries = [
-            (COMMAND_LABELS[command], partial(bridge.send, plan.id, command))
+            (COMMAND_LABELS[command], partial(self._send, plan, command))
             for command in status.commands
         ]
         if flags.app_browser and (flags.opened or status.state is State.LOGIN_REQUIRED):
@@ -234,6 +235,17 @@ class Board(QFrame):
             entries.insert(place, ("브라우저 보기", lambda: self._show_browser(plan, flags.opened)))
         shown = [(text, action, "" if i else "primary") for i, (text, action) in enumerate(entries)]
         return [*shown, ("이 예약 중단", partial(bridge.stop, plan.id), "")]
+
+    def _send(self, plan: ReservationPlan, command: UserCommand) -> None:
+        showing = any(page.plan_id == plan.id for page in self._context.pages)
+        if command is UserCommand.REOPEN_PAGE and showing:
+            text = (
+                "지금 떠 있는 화면 대신 예약 페이지를 처음부터 엽니다. "
+                "대기 순서, 고른 좌석, 결제하던 내용이 있으면 사라집니다."
+            )
+            if not confirm(self, "페이지 다시 열기", text, "다시 열기", danger=True):
+                return
+        self._context.bridge.send(plan.id, command)
 
     def _start(self, plan: ReservationPlan) -> None:
         # 표에 보이는 것이 아니라 저장된 최신 내용으로 시작한다.

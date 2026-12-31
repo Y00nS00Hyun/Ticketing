@@ -5,7 +5,13 @@ import datetime as dt
 import pytest
 
 from tests.gui.desk import OPENED, READING, buttons, click, rows
-from ticket_assistant.core.events import GuidanceChanged, QueueProgress
+from ticket_assistant.core.events import (
+    BrowserStatusChanged,
+    GuidanceChanged,
+    QueueProgress,
+    TabInfo,
+)
+from ticket_assistant.core.session import UserCommand
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.gui.bridge import SessionFlags
 from ticket_assistant.gui.pages.dashboard import BigNumber
@@ -108,6 +114,29 @@ def test_system_browser_has_no_window_to_bring_forward(desk):
     assert "브라우저 보기" not in shown
     assert "화면 읽기 다시 시작" not in shown
     assert "페이지 다시 열기" in shown
+
+
+@pytest.mark.parametrize(
+    ("showing", "answer", "sent"),
+    [(True, False, False), (True, True, True), (False, None, True)],
+    ids=["declined", "accepted", "nothing to lose"],
+)
+def test_reopening_asks_when_a_page_would_be_lost(desk, monkeypatch, showing, answer, sent):
+    """실제 사이트는 화면을 읽지 않아 결제 중인지 알 수 없다. 떠 있으면 언제나 묻는다."""
+    plan = desk.plan()
+    desk.move(plan, State.INITIALIZING)
+    desk.move(plan, State.USER_SELECTION, OPENED)
+    page = TabInfo(plan.id, "결제", "https://example.com/pay", popup=False, active=True)
+    desk.tell(BrowserStatusChanged(True, "", (page,) if showing else ()))
+    asked, commands = [], []
+    monkeypatch.setattr(
+        "ticket_assistant.gui.pages.dashboard.confirm",
+        lambda *args, **_: asked.append(args[2]) or answer,
+    )
+    monkeypatch.setattr(desk.context.bridge, "send", lambda *args: commands.append(args))
+    click(desk.window.dashboard.board, "페이지 다시 열기")
+    assert len(asked) == showing
+    assert commands == ([(plan.id, UserCommand.REOPEN_PAGE)] if sent else [])
 
 
 def test_missing_tab_is_explained(desk, qtbot):

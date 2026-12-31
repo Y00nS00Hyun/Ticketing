@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import sqlite3
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -163,6 +163,21 @@ class Repository:
                 (rule.id, rule.provider, rule.branch, rule.model_dump_json()),
             )
 
+    def add_opening_rules(self, rules: Iterable[OpeningRule]) -> None:
+        """처음 보는 규칙만 넣는다. 사용자가 넣거나 고치거나 지운 것은 건드리지 않는다."""
+        with self._connect() as db:
+            for rule in rules:
+                noted = db.execute(
+                    "INSERT OR IGNORE INTO settings (key, payload) VALUES (?, 'true')",
+                    (f"opening-rule:{rule.provider}:{rule.branch}",),
+                )
+                if noted.rowcount:
+                    db.execute(
+                        "INSERT OR IGNORE INTO opening_rules (id, provider, branch, payload) "
+                        "VALUES (?, ?, ?, ?)",
+                        (rule.id, rule.provider, rule.branch, rule.model_dump_json()),
+                    )
+
     def opening_rules(self, provider: str | None = None) -> list[OpeningRule]:
         with self._connect() as db:
             rows = db.execute(
@@ -216,17 +231,4 @@ class Repository:
                 "INSERT INTO settings (key, payload) VALUES ('app', ?) "
                 "ON CONFLICT (key) DO UPDATE SET payload = excluded.payload",
                 (settings.model_dump_json(),),
-            )
-
-    def flag(self, key: str) -> bool:
-        """한 번만 해야 하는 작업을 이미 했는지."""
-        with self._connect() as db:
-            row = db.execute("SELECT 1 FROM settings WHERE key = ?", (f"flag:{key}",)).fetchone()
-        return row is not None
-
-    def set_flag(self, key: str) -> None:
-        with self._connect() as db:
-            db.execute(
-                "INSERT OR IGNORE INTO settings (key, payload) VALUES (?, 'true')",
-                (f"flag:{key}",),
             )

@@ -67,6 +67,14 @@ def test_start_and_stop_from_the_list(desk, page, qtbot):
     assert buttons(page)["대기 시작"].isEnabled()
 
 
+def test_dashboard_shows_the_plan_started_from_the_list(desk, page):
+    earlier, plan = desk.plan(hours=1), desk.plan(hours=2)
+    desk.window.dashboard.select(earlier.id)
+    page.table.choose(plan.id)
+    click(page, "대기 시작")
+    assert desk.window.dashboard.current().id == plan.id
+
+
 def test_details_of_the_chosen_plan(desk, page):
     plan = desk.plan(memo="난이도 확인하기", party_size=3)
     assert "예약을 고르면" in page._detail.text()

@@ -84,6 +84,7 @@ class Engine:
         self._loop = asyncio.get_running_loop()
         self._stop = asyncio.Event()
         self.browser = BrowserManager(self._browser_options(self._settings), self.bus)
+        self.browser.on_lost(lambda: self.submit(self._forget_login()))
         self.orchestrator = Orchestrator(
             self.registry,
             self._repository,
@@ -117,7 +118,7 @@ class Engine:
 
         return self.submit(run())
 
-    def apply_settings(self, settings: AppSettings) -> None:
+    def apply_settings(self, settings: AppSettings) -> Future[None]:
         self._settings = settings
 
         async def apply() -> None:
@@ -127,7 +128,7 @@ class Engine:
                 self.clock.offset_seconds = 0.0
             await self._forget_login()
 
-        self.submit(apply())
+        return self.submit(apply())
 
     async def check_time(self) -> TimeSyncStatus:
         status = await self._time_sync.measure()
