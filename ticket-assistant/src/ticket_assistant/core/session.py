@@ -434,7 +434,8 @@ class ReservationSession:
                 self._problem("매진됐습니다", "선택할 수 있는 좌석이나 시간이 없습니다.")
             case PageKind.ERROR:
                 self._problem(
-                    "사이트 오류 화면입니다", "잠시 뒤 브라우저에서 직접 새로고침해 주세요."
+                    "사이트 오류 화면입니다",
+                    "잠시 뒤 브라우저에서 새로고침하거나 앱에서 '페이지 다시 열기'를 눌러 주세요.",
                 )
             case PageKind.CLOSED:
                 self._problem("예약 탭이 닫혔습니다", "'페이지 다시 열기'를 누르면 다시 엽니다.")

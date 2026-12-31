@@ -1,7 +1,7 @@
 # Ticket Assistant 작업 안내
 
 예약 일정 알림, 공식 페이지 열기, 좌석 배치도 분석을 하는 PySide6 데스크톱 앱이다.
-구조는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), 진행 상태는 [docs/PROGRESS.md](docs/PROGRESS.md)에 있다.
+구조는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)에 있다.
 
 ## 명령
 
