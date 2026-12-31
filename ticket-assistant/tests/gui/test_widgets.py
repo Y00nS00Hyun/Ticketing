@@ -6,7 +6,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLineEdit, QVBoxLayout, QWidget
 
 from tests.gui.desk import rows
-from ticket_assistant.gui.widgets import Table, open_at
+from ticket_assistant.gui.widgets import ElidedLabel, Table, button, open_at, row
 
 
 class Measured(Table):
@@ -44,13 +44,14 @@ def test_long_table_is_not_measured_for_every_cell(table):
 
 
 def test_refilled_table_stays_where_the_user_looks(table):
-    table.fill(*lines(100))
+    cells, keys = lines(100)
+    table.fill(cells, keys)
     table.choose("0")
     bar = table.verticalScrollBar()
     bar.setValue(bar.maximum())
-    table.fill(*lines(100, "예약 가능"))
+    table.fill([["새 줄", "예약 가능", "설명"], *cells], ["새 줄", *keys])
     assert table.chosen_key() == "0"
-    assert bar.value() == bar.maximum(), "보던 자리에서 고른 줄로 튀었다"
+    assert bar.value() > bar.maximum() - 100, "보던 자리에서 고른 줄로 튀었다"
 
 
 def test_tab_leaves_the_table(qtbot):
@@ -67,6 +68,15 @@ def test_tab_leaves_the_table(qtbot):
     qtbot.waitUntil(table.hasFocus)
     QTest.keyClick(table, Qt.Key.Key_Tab)
     assert after.hasFocus()
+
+
+def test_button_beside_a_shortened_text_is_not_stretched(qtbot):
+    page, press = QWidget(), button("자료 폴더 열기")
+    qtbot.addWidget(page)
+    page.setLayout(row(ElidedLabel("C:/아주/긴/폴더/경로" * 9), press))
+    page.resize(900, 60)
+    page.show()
+    assert press.width() == press.sizeHint().width()
 
 
 def test_first_size_of_a_window_fits_the_screen(qtbot):

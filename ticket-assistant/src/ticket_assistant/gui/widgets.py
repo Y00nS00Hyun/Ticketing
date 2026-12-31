@@ -105,7 +105,10 @@ def icon_button(icon: str, name: str, on_click: Callable[[], object]) -> QPushBu
 
 
 def row(*items: QWidget | int | None, spacing: int = 8) -> QHBoxLayout:
-    """가로로 놓는다. None은 늘어나는 빈칸, 숫자는 고정 간격이다. 여러 줄 글은 남는 폭을 쓴다."""
+    """가로로 놓는다. None은 늘어나는 빈칸, 숫자는 고정 간격이다.
+
+    여러 줄이 되거나 좁으면 줄어드는 글은 남는 폭을 쓴다.
+    """
     layout = QHBoxLayout()
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(spacing)
@@ -116,7 +119,7 @@ def row(*items: QWidget | int | None, spacing: int = 8) -> QHBoxLayout:
             layout.addSpacing(item)
         else:
             wraps = isinstance(item, QLabel) and item.wordWrap()
-            layout.addWidget(item, 1 if wraps else 0)
+            layout.addWidget(item, 1 if wraps or isinstance(item, ElidedLabel) else 0)
     return layout
 
 
