@@ -21,6 +21,10 @@ class WatchSlot:
     url: str
     """사용자가 열 예약 페이지"""
 
+    def is_open(self, now: dt.datetime) -> bool:
+        """지금 예약할 수 있다고 확인된 회차인지."""
+        return self.state.is_open and not self.state.misses and self.key.starts_at > now
+
 
 @dataclass(frozen=True, slots=True)
 class WatchReport:

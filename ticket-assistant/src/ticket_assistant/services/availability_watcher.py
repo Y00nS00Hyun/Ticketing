@@ -782,7 +782,8 @@ class AvailabilityWatcher:
                 source.booking_url(slot.query) if source else "",
             )
             for slot, state in states.items()
-            if (rank := wants.rank_of(slot)) is not None
+            # '1순위만'이면 나머지는 조회하지 않아, 전에 읽은 상태가 지금 것처럼 보인다.
+            if (rank := wants.rank_of(slot)) is not None and rank < len(wants.used)
         ]
         wanted = (
             [q for q in wants.queries(now) if q in agenda.lookups] if task.is_running(now) else []

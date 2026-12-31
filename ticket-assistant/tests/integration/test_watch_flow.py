@@ -286,6 +286,21 @@ async def test_priorities_changed_while_the_answer_is_on_its_way(tmp_path, site)
     await app.watcher.shutdown()
 
 
+@virtual
+async def test_slots_no_longer_looked_up_are_not_listed(tmp_path, site):
+    """'1순위만'은 나머지를 조회하지 않는다. 전에 읽은 상태를 지금 것처럼 보여 주면 안 된다."""
+    app = Lookout(tmp_path / "x.db", site.server)
+    app.add(site.hope("19:00", "20:30"))
+    await asyncio.sleep(30)
+    [report] = app.watcher.reports()
+    assert [slot.rank for slot in report.slots] == [0, 1]
+    app.watcher.save(report.task.model_copy(update={"preference": site.hope(mode=STRICT)}))
+    await asyncio.sleep(1)
+    [report] = app.watcher.reports()
+    assert [slot.rank for slot in report.slots] == [0]
+    await app.watcher.shutdown()
+
+
 @pytest.mark.parametrize("kind", ["blocked403", "limited429", "moved302"])
 def test_refused_access_stops_the_whole_site(tmp_path, site, kind):
     @virtual
