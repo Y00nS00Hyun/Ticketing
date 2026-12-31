@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
+from mock_server.slots import SlotApp
+from mock_server.web import MockServer
 from tests.support import make_plan
+from tests.watching import hope
+from ticket_assistant.adapters.registry import ProviderRegistry
 from ticket_assistant.config.paths import AppPaths
 from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.events import AlertKind, Event, StateChanged
@@ -19,11 +24,19 @@ from ticket_assistant.engine import Engine
 from ticket_assistant.gui.bridge import SessionFlags
 from ticket_assistant.gui.log_feed import LogFeed
 from ticket_assistant.gui.main_window import MainWindow
-from ticket_assistant.models import ReservationPlan, ReservationType
+from ticket_assistant.gui.pages.practice import WATCH_PROVIDER
+from ticket_assistant.models import (
+    KST,
+    MatchMode,
+    ReservationPlan,
+    ReservationType,
+    WatchTask,
+)
 from ticket_assistant.services.clock import SyncLevel, TimeSyncStatus
 from ticket_assistant.services.opening_rules import seed_opening_rules
 from ticket_assistant.services.repository import Repository
 
+TOMORROW = dt.datetime.now(KST).date() + dt.timedelta(days=1)
 GENERIC = {
     "provider": "generic",
     "reservation_type": ReservationType.TIME_SLOT_BASED,
@@ -40,6 +53,19 @@ class SteadyTime:
         return TimeSyncStatus(SyncLevel.GOOD, 0.0)
 
 
+class FakeTray:
+    """작업 표시줄 옆의 아이콘. offscreen에는 없어서 대신 쓴다."""
+
+    def __init__(self) -> None:
+        self.shown: list[tuple[str, str]] = []
+
+    def showMessage(self, title, message, _icon, _milliseconds) -> None:
+        self.shown.append((title, message))
+
+    def hide(self) -> None:
+        pass
+
+
 class SilentSounds:
     def __init__(self) -> None:
         self.played: list[AlertKind] = []
@@ -54,7 +80,14 @@ class SilentSounds:
 
 
 class Desk:
-    def __init__(self, folder: Path, settings: AppSettings | None = None, **overrides) -> None:
+    def __init__(
+        self,
+        folder: Path,
+        settings: AppSettings | None = None,
+        *,
+        registry: ProviderRegistry | None = None,
+        **overrides,
+    ) -> None:
         self.paths = AppPaths(folder).ensure()
         self.repository = Repository(self.paths.database)
         seed_opening_rules(self.repository)
@@ -66,6 +99,7 @@ class Desk:
             self.paths,
             self.repository,
             self.repository.load_settings(),
+            registry=registry,
             headless=True,
             time_sync=SteadyTime(),
             open_external=lambda url: self.opened.append(url) or True,
@@ -111,6 +145,23 @@ class Desk:
         self.window.quit()
         self._logger.removeHandler(self.feed)
         return self.engine.stop()
+
+
+def wish(site: MockServer, *times: str, mode: MatchMode | None = None, **changes) -> WatchTask:
+    """연습 사이트의 내일 회차를 바라는 감시 작업. times는 1순위부터."""
+    wants = hope(*times, site=site.base_url, day=TOMORROW, mode=mode or MatchMode.BEST_AVAILABLE)
+    preference = wants.model_copy(update={"provider": WATCH_PROVIDER})
+    return WatchTask(**({"preference": preference, "interval_seconds": 1} | changes))
+
+
+def cancel(site: MockServer, time: str) -> None:
+    """다른 사람이 내일 회차의 예약을 취소한다."""
+    assert site.app.ledger.cancel_someone(SlotApp.key("lab", TOMORROW, time))
+
+
+def in_dialog(action: Callable[[QWidget], object]) -> None:
+    """곧 뜰 창(모달)에서 할 일을 맡겨 둔다. 창을 띄우는 함수는 창이 닫혀야 돌아온다."""
+    QTimer.singleShot(200, lambda: action(QApplication.activeModalWidget()))
 
 
 def buttons(root: QWidget) -> dict[str, QPushButton]:

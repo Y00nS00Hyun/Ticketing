@@ -162,9 +162,12 @@ class AppContext(QObject):
         return next((report for report in self.watches if report.task.id == task_id), None)
 
     @property
-    def watching(self) -> int:
-        """감시 중인 작업의 수."""
-        return sum(report.task.status is WatchStatus.ACTIVE for report in self.watches)
+    def active_watches(self) -> list[WatchTask]:
+        return [r.task for r in self.watches if r.task.status is WatchStatus.ACTIVE]
+
+    def is_practice(self, task: WatchTask) -> bool:
+        provider = task.preference.provider
+        return provider in self.registry and self.registry.get(provider).is_local
 
     def watch_sites(self) -> dict[str, str]:
         """취소표를 감시할 수 있는 예약처. (id → 주소)"""

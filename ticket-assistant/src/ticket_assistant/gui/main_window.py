@@ -515,7 +515,7 @@ class MainWindow(QMainWindow):
         self.close()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        waiting, watching = len(self.context.active_plans), self.context.watching
+        waiting, watching = len(self.context.active_plans), self.context.active_watches
         # 앱이 연 브라우저는 앱과 함께 닫힌다. 결제하던 창이 말없이 사라지면 안 된다.
         browsing = bool(self.context.pages)
         if (waiting or watching or browsing) and not self._quitting:
@@ -531,17 +531,20 @@ class MainWindow(QMainWindow):
 
     def _ask_closing(self, waiting: int, browsing: bool) -> str:
         self.bring_up()
-        watching = self.context.watching
+        watching = self.context.active_watches
         details = []
         if waiting:
             details.append(
                 "종료하면 오픈 알림이 울리지 않습니다. 다음에 앱을 열면 이어서 기다립니다."
             )
-        if watching:
+        practice = [task for task in watching if self.context.is_practice(task)]
+        if len(practice) < len(watching):
             text = "종료하면 취소표가 나와도 알 수 없습니다."
             if self.context.settings.resume_armed_plans:
-                text += " 다음에 앱을 열면 이어서 감시합니다. 연습 사이트의 감시는 지워집니다."
+                text += " 다음에 앱을 열면 이어서 감시합니다."
             details.append(text)
+        if practice:
+            details.append("연습 사이트의 감시는 종료하면 지워집니다.")
         if browsing:
             details.append(
                 "앱이 연 브라우저 창도 함께 닫힙니다. 예약이나 결제를 하는 중이면 먼저 마쳐 주세요."
@@ -549,7 +552,7 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("Ticket Assistant 닫기")
         parts = [f"예약이 {waiting}건"] if waiting else []
-        parts += [f"취소표 감시가 {watching}건"] if watching else []
+        parts += [f"취소표 감시가 {len(watching)}건"] if watching else []
         box.setText(
             f"진행 중인 {', '.join(parts)} 있습니다."
             if parts

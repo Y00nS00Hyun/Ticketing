@@ -5,12 +5,12 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QKeySequence, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QPushButton
 
-from tests.gui.desk import GENERIC, OPENED, Desk, buttons, click, rows
+from tests.gui.desk import GENERIC, OPENED, Desk, FakeTray, buttons, click, in_dialog, rows
 from tests.support import make_plan
 from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.events import (
@@ -113,19 +113,6 @@ def test_missing_speaker_is_told_when_the_wait_starts(desk, device, sound, warne
     assert ("알림음이 나지 않습니다" in desk.window.notice.text) is warned
 
 
-class FakeTray:
-    """작업 표시줄 옆의 아이콘. offscreen에는 없어서 대신 쓴다."""
-
-    def __init__(self) -> None:
-        self.shown: list[tuple[str, str]] = []
-
-    def showMessage(self, title, message, _icon, _milliseconds) -> None:
-        self.shown.append((title, message))
-
-    def hide(self) -> None:
-        pass
-
-
 def test_desktop_alert_is_shown_only_when_wanted(desk):
     desk.window.tray = tray = FakeTray()
     plan = desk.plan()
@@ -169,11 +156,6 @@ def test_emergency_stop_stops_everything(desk, qtbot):
     qtbot.waitUntil(lambda: "2건을 멈췄습니다" in desk.window.notice.text)
     assert desk.context.active_plans == []
     assert not any(plan.armed for plan in desk.repository.plans())
-
-
-def in_dialog(action) -> None:
-    """곧 뜰 창(모달)에서 할 일을 맡겨 둔다. 창을 띄우는 함수는 창이 닫혀야 돌아온다."""
-    QTimer.singleShot(200, lambda: action(QApplication.activeModalWidget()))
 
 
 @pytest.mark.parametrize(

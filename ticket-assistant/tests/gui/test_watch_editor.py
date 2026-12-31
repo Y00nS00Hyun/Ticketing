@@ -1,0 +1,180 @@
+"""우선순위를 정하는 창: 지점과 테마 읽기, 바라는 회차 늘어놓기, 저장."""
+
+import datetime as dt
+
+import pytest
+from PySide6.QtCore import QModelIndex
+
+from mock_server.scenario import Fault
+from tests.gui.desk import TOMORROW, click, in_dialog, wish
+from ticket_assistant.gui.pages.priority_editor import WatchEditor
+from ticket_assistant.gui.text import short_day, to_qdate, to_qtime
+from ticket_assistant.models import KST, ChannelId, MatchMode
+
+LAB, TRAIN = "연습 1호점 · 사라진 연구원", "연습 2호점 · 자정의 열차"
+
+
+@pytest.fixture
+def open_editor(lookout, qtbot):
+    opened = []
+
+    def show(task=None, *, ready: bool = True) -> WatchEditor:
+        editor = WatchEditor(lookout.context, task, lookout.window)
+        opened.append(editor)
+        editor.show()
+        if ready:
+            qtbot.waitUntil(editor.order.add_button.isEnabled)
+        return editor
+
+    yield show
+    for editor in opened:
+        editor.reject()
+        editor.deleteLater()
+
+
+def put(editor: WatchEditor, start: str, end: str = "", press: str = "추가") -> None:
+    """시각을 적고 단추를 누른다."""
+    picker = editor.picker
+    picker.start.setTime(to_qtime(dt.time.fromisoformat(start)))
+    picker.ranged.setChecked(bool(end))
+    if end:
+        picker.end.setTime(to_qtime(dt.time.fromisoformat(end)))
+    click(editor, press)
+
+
+def listed(editor: WatchEditor) -> list[str]:
+    return [editor.order.view.item(i).text() for i in range(editor.order.view.count())]
+
+
+def line(rank: int, time: str) -> str:
+    return f"{rank}순위   {LAB}   {short_day(TOMORROW)} {time}"
+
+
+def test_rooms_come_from_the_site(open_editor):
+    editor = open_editor()
+    rooms = editor.picker.product
+    assert [rooms.itemText(i) for i in range(rooms.count())] == [LAB, TRAIN]
+    assert "'추가'를 눌러" in editor._note.text()
+    assert not editor.picker.reload_button.isVisible()
+
+
+def test_rooms_can_be_read_again_after_a_failure(open_editor, site, qtbot):
+    site.app.faults.add(Fault("error503", "/api/products"))
+    editor = open_editor(ready=False)
+    qtbot.waitUntil(editor.picker.reload_button.isVisible)
+    assert "읽지 못했습니다" in editor._note.text()
+    assert not editor.order.add_button.isEnabled(), "고를 것이 없는데 추가할 수 있다"
+    click(editor, "다시 읽기")
+    qtbot.waitUntil(editor.order.add_button.isEnabled)
+    assert editor.picker.product.count() == 2
+    assert not editor.picker.reload_button.isVisible()
+
+
+def test_closing_before_the_site_answers_is_safe(lookout, site, qtbot):
+    """지운 창이 답을 받으려 하면 오류가 난다."""
+    site.app.faults.add(Fault("delay", "/api/products", seconds=0.6))
+    in_dialog(lambda editor: editor.reject())
+    lookout.context.edit_watch.emit(None)
+    assert site.hits("/api/products") == 0, "창을 닫기 전에 답이 와서 시험이 되지 않는다"
+    qtbot.waitUntil(lambda: site.hits("/api/products") == 1)
+    qtbot.wait(150)
+    assert lookout.context.watches == ()
+
+
+def test_wishes_keep_the_order_given_by_the_user(open_editor):
+    editor = open_editor()
+    for time in ("19:00", "20:30", "17:30"):
+        put(editor, time)
+    assert listed(editor) == [line(1, "19:00"), line(2, "20:30"), line(3, "17:30")]
+    put(editor, "19:00")
+    assert editor._error.text() == "이미 목록에 있습니다."
+    assert len(listed(editor)) == 3
+    editor.order.view.model().moveRow(QModelIndex(), 2, QModelIndex(), 0)  # 끌어다 놓기
+    assert listed(editor) == [line(1, "17:30"), line(2, "19:00"), line(3, "20:30")]
+    editor.order.view.setCurrentRow(0)
+    click(editor, "빼기")
+    assert listed(editor) == [line(1, "19:00"), line(2, "20:30")]
+
+
+def test_chosen_wish_is_shown_and_can_be_replaced(open_editor):
+    editor = open_editor()
+    put(editor, "19:00")
+    put(editor, "17:30", "20:30")
+    assert not editor.order.replace_button.isEnabled(), "고른 줄이 없는데 바꿀 수 있다"
+    editor.order.view.setCurrentRow(0)
+    assert not editor.picker.ranged.isChecked()
+    editor.order.view.setCurrentRow(1)
+    assert editor.picker.ranged.isChecked()
+    put(editor, "18:00", "20:30", press="고른 항목 바꾸기")
+    assert listed(editor) == [line(1, "19:00"), line(2, "18:00~20:30")]
+
+
+def test_several_days_follow_the_weekdays(open_editor):
+    picker = open_editor().picker
+    picker.several.setChecked(True)
+    picker.last.setDate(to_qdate(TOMORROW + dt.timedelta(days=13)))
+    for weekday, box in enumerate(picker.weekdays):
+        box.setChecked(weekday >= 5)
+    item = picker.item()
+    assert len(item.dates) == 4
+    assert {day.weekday() for day in item.dates} == {5, 6}
+    picker.several.setChecked(False)
+    picker.show_item(item)
+    assert picker.item() == item, "목록에서 다시 고르면 다른 날짜가 된다"
+
+
+@pytest.mark.parametrize(
+    ("days", "weekdays", "start", "message"),
+    [
+        (2, (TOMORROW + dt.timedelta(days=3),), "19:00", "그 요일이 없습니다"),
+        (40, tuple(TOMORROW + dt.timedelta(days=n) for n in range(7)), "19:00", "31일까지만"),
+        (1, (TOMORROW,), "21:30", "끝이 시작보다 빠릅니다"),
+    ],
+    ids=["요일이 없는 기간", "너무 긴 기간", "거꾸로 된 범위"],
+)
+def test_wrong_wishes_are_explained(open_editor, days, weekdays, start, message):
+    editor = open_editor()
+    picker = editor.picker
+    picker.several.setChecked(days > 1)
+    picker.last.setDate(to_qdate(TOMORROW + dt.timedelta(days=days - 1)))
+    chosen = {day.weekday() for day in weekdays}
+    for weekday, box in enumerate(picker.weekdays):
+        box.setChecked(weekday in chosen)
+    put(editor, start, "21:00")
+    assert message in editor._error.text()
+    assert editor._error.isVisible()
+    assert listed(editor) == []
+
+
+def test_saving_tells_what_is_missing(lookout, open_editor):
+    editor = open_editor()
+    click(editor, "저장하고 감시 시작")
+    assert "하나 이상 '추가'" in editor._error.text()
+    put(editor, "19:00")
+    assert not editor._error.isVisible()
+    editor.ends.wanted.setChecked(True)
+    yesterday = lookout.context.now() - dt.timedelta(days=1)
+    editor.ends.edit.setDate(to_qdate(yesterday.date()))
+    click(editor, "저장하고 감시 시작")
+    assert editor.saved is None
+    assert "종료 시각이 됐습니다" in editor._error.text()
+    click(editor, "저장")
+    assert editor.saved.ends_at.date() == yesterday.date()
+    assert not editor.start_requested
+
+
+def test_editing_keeps_what_the_user_did_not_touch(open_editor, site):
+    noon = dt.datetime.combine(TOMORROW, dt.time(12), tzinfo=KST)
+    task = wish(
+        site,
+        "19:00",
+        "17:30-20:30",
+        mode=MatchMode.ALL_AVAILABLE,
+        interval_seconds=7,
+        channels=(ChannelId.APP, ChannelId.SOUND),
+        starts_at=noon,
+        ends_at=noon + dt.timedelta(hours=5),
+    )
+    editor = open_editor(task)
+    click(editor, "저장")
+    assert editor.saved == task
