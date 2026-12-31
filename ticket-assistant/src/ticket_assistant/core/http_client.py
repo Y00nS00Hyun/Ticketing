@@ -13,6 +13,7 @@ import json
 import socket
 import ssl
 import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -70,7 +71,7 @@ def get(
     if parts.scheme != "https" and not is_loopback_url(url):
         raise PolicyViolationError("https가 아닌 주소에는 접속하지 않습니다.")
     connection = _connect(parts.scheme, parts.hostname or "", parts.port, timeout)
-    late = threading.Event()
+    late, began = threading.Event(), time.monotonic()
     opened: list[socket.socket] = []  # 응답을 읽기 시작하면 connection은 소켓을 놓는다.
 
     def give_up() -> None:
@@ -103,7 +104,8 @@ def get(
     finally:
         alarm.cancel()
         connection.close()
-    if late.is_set():
+    if late.is_set() or time.monotonic() - began > total:
+        # 절전에 들어가기 전에 온 응답을, 깨어난 뒤에 방금 온 것으로 읽으면 안 된다.
         raise HttpError("응답이 제때 오지 않았습니다.")
     if len(body) > limit:
         raise HttpError("응답이 너무 깁니다.")

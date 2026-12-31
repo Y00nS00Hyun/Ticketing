@@ -144,8 +144,33 @@ def test_alerts_left_too_long_are_dropped_when_the_app_starts(database, events):
         events.add_rows(db, [row(alert="problem"), row(started), row(coming)])
         events.tidy(db, NOON)
         assert [left.slot for left in events.unsent(db)] == [coming]
-        assert events.pending(db, "problem", ChannelId.APP) == []
+        assert [left.alert_id for left in events.unsent_problems(db)] == ["problem"]
         assert db.execute("SELECT count(*) FROM notification_history").fetchone() == (3,)
+
+
+def test_changing_a_task_only_forgets_what_nobody_heard(database, events):
+    """앱 화면에 이미 나온 회차는 다시 고르지 않으므로, 못 보낸 채널을 이력에 남긴다."""
+    heard, unheard = slot("19:00"), slot("20:30")
+    with database.connect() as db:
+        events.add_rows(
+            db,
+            [
+                row(heard, status=AlertStatus.SENT),
+                row(heard, channel=ChannelId.SOUND),
+                row(unheard),
+                row(unheard, channel=ChannelId.SOUND),
+                row(unheard, "other"),
+            ],
+        )
+        events.forget_pending(db, "t", NOON)
+        found = db.execute(
+            "SELECT task_id, slot, channel, status FROM notification_history ORDER BY id"
+        ).fetchall()
+    assert found == [
+        ("t", str(heard), "app", "SENT"),
+        ("t", str(heard), "sound", "SKIPPED"),
+        ("other", str(unheard), "app", "PENDING"),
+    ]
 
 
 def test_finished_rows_are_not_changed_again(database, events):
@@ -156,7 +181,7 @@ def test_finished_rows_are_not_changed_again(database, events):
         events.skip_task(db, "t", NOON)
         failed = dataclasses.replace(pending, status=AlertStatus.FAILED, attempts=1)
         assert not events.update_row(db, failed)
-        events.forget_pending(db, "t")
+        events.forget_pending(db, "t", NOON)
         assert len(events.alert_rows(db, WatchTask(id="t", preference=wish(item("19:00"))))) == 1
 
 

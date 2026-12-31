@@ -1,4 +1,7 @@
-"""명세의 시나리오 11개. 모의 방탈출 사이트를 감시하고, 기다릴 시간은 건너뛴다."""
+"""명세의 시나리오 11개와, 감시가 제대로 되지 않을 때 알리는 일.
+
+모의 방탈출 사이트를 감시하고, 기다릴 시간은 건너뛴다.
+"""
 
 import asyncio
 import datetime as dt
@@ -14,6 +17,8 @@ from ticket_assistant.models import (
     AvailabilityStatus,
     ChannelId,
     MatchMode,
+    SlotAvailability,
+    SlotReading,
     WatchEventKind,
     WatchStatus,
 )
@@ -46,8 +51,8 @@ class Site:
     def hits(self) -> int:
         return self.server.hits(PATH)
 
-    def hope(self, *times: str, mode: MatchMode = BEST):
-        return hope(*(times or WISHES), site=self.url, day=BASE_DATE, mode=mode)
+    def hope(self, *times: str, mode: MatchMode = BEST, day: dt.date = BASE_DATE):
+        return hope(*(times or WISHES), site=self.url, day=day, mode=mode)
 
 
 @pytest.fixture
@@ -329,3 +334,163 @@ def test_failed_alerts_are_kept_in_the_history(tmp_path, site):
         await app.watcher.shutdown()
 
     play()
+
+
+# 감시가 제대로 되지 않을 때 ---------------------------------------------------------
+
+FAILING = "취소표를 확인하지 못하고 있습니다"
+
+
+def problems(app: Lookout) -> list[str]:
+    """앱 화면에 나온 문제 알림의 글."""
+    return [message.body for message in app.messages() if message.is_problem]
+
+
+@virtual
+async def test_outage_is_told_once_to_everyone_watching_the_site(tmp_path, site):
+    app = Lookout(tmp_path / "x.db", site.server)
+    app.add(site.hope(), channels=())
+    app.add(site.hope(day=BASE_DATE + dt.timedelta(1)), channels=(ChannelId.SOUND,))
+    await asyncio.sleep(30)
+    site.fail("error503", 10, path="/api/slots/")
+    await asyncio.sleep(3600)
+    told = [(channel, message.title) for channel, message in app.shown if message.is_problem]
+    assert told == [(ChannelId.APP, FAILING), (ChannelId.SOUND, FAILING)]
+    assert problems(app) == [
+        "허락한 방탈출: 연습 1호점 · 사라진 연구원 1월 27일 (수) 조회가 3번 잇따라 실패했습니다. "
+        "HTTP 503 응답을 받았습니다. 간격을 늘려 계속 확인합니다."
+    ]
+    await app.watcher.shutdown()
+
+
+@virtual
+async def test_date_that_never_answers_does_not_hide_a_later_outage(tmp_path, site):
+    app = Lookout(tmp_path / "x.db", site.server)
+    missing = BASE_DATE + dt.timedelta(30)
+    app.add(site.hope(day=missing))
+    app.add(site.hope())
+    await asyncio.sleep(3 * 3600)
+    [first] = problems(app)
+    assert "2월 26일 (금) 조회가 3번 잇따라 실패했습니다. HTTP 404" in first
+    site.fail("error503", 3)
+    await asyncio.sleep(3600)
+    assert len(problems(app)) == 2
+    assert "1월 27일 (수) 조회가 3번 잇따라 실패했습니다. HTTP 503" in problems(app)[1]
+    await app.watcher.shutdown()
+
+
+@virtual
+async def test_long_wait_asked_by_the_site_is_told(tmp_path, site):
+    app = Lookout(tmp_path / "x.db", site.server)
+    app.add(site.hope())
+    await asyncio.sleep(30)
+    site.fail("error503", 1, retry_after=str(6 * 3600))
+    await asyncio.sleep(3600)
+    assert site.hits == 2
+    assert problems(app) == [
+        "허락한 방탈출: HTTP 503 응답을 받았습니다. 1월 20일 (수) 18:02까지 기다립니다."
+    ]
+    assert app.watcher.reports()[0].task.status is WatchStatus.ACTIVE
+    await asyncio.sleep(5 * 3600 + 120)
+    assert site.hits > 2
+    assert len(problems(app)) == 1
+    await app.watcher.shutdown()
+
+
+@virtual
+async def test_unreadable_statuses_count_as_a_failure(tmp_path, site):
+    """예약처가 표현을 바꾸면 조회는 되지만 아무것도 알 수 없다."""
+
+    async def garbled(function, *args):
+        reading = function(*args)
+        unknown = AvailabilityStatus.UNKNOWN
+        return SlotReading(
+            tuple(SlotAvailability(time=slot.time, status=unknown) for slot in reading.slots)
+        )
+
+    app = Lookout(tmp_path / "x.db", site.server)
+    app.add(site.hope())
+    await app.restart(execute=garbled)
+    await asyncio.sleep(3600)
+    [text] = problems(app)
+    assert "회차의 상태를 하나도 알아보지 못했습니다." in text
+    await app.watcher.shutdown()
+
+
+@virtual
+async def test_stopped_watch_is_told_after_a_restart_if_it_was_not_before(tmp_path, site):
+    async def hang(message):
+        await asyncio.sleep(1000)
+
+    app = Lookout(tmp_path / "x.db", site.server)
+    app.add(site.hope())
+    app.watcher._dispatcher._channels[ChannelId.APP].deliver = hang  # 알리기 전에 앱이 꺼진다
+    site.fail("blocked403", 1)
+    await asyncio.sleep(5)
+    assert app.messages() == []
+    await app.restart()
+    await asyncio.sleep(1)
+    [message] = app.messages()
+    assert message.title == "취소표 감시를 멈췄습니다"
+    await app.restart()
+    await asyncio.sleep(1)
+    assert len(app.messages()) == 1
+    await app.watcher.shutdown()
+
+
+@virtual
+async def test_failing_lookup_is_not_told_late_but_told_again(tmp_path, site):
+    """꺼진 사이에 풀렸을 수 있으므로, 다시 켠 뒤 또 실패할 때 알린다."""
+
+    async def hang(message):
+        await asyncio.sleep(10_000)
+
+    app = Lookout(tmp_path / "x.db", site.server)
+    app.add(site.hope())
+    app.watcher._dispatcher._channels[ChannelId.APP].deliver = hang
+    site.fail("error503", 4)
+    await asyncio.sleep(400)
+    assert site.hits == 3
+    await app.restart()
+    await asyncio.sleep(1)
+    assert app.messages() == []
+    await asyncio.sleep(600)
+    [text] = problems(app)
+    assert "조회가 4번 잇따라 실패했습니다." in text
+    await app.watcher.shutdown()
+
+
+@pytest.mark.parametrize("kind", ["blocked403", "error503"])
+def test_wait_is_kept_even_if_every_task_was_deleted_meanwhile(tmp_path, site, kind):
+    @virtual
+    async def play():
+        async def slowly(function, *args):
+            await asyncio.sleep(1)
+            return function(*args)
+
+        app = Lookout(tmp_path / "x.db", site.server)
+        await app.restart(execute=slowly)
+        site.fail(kind, 1, retry_after="3600")
+        task_id = app.add(site.hope())
+        await asyncio.sleep(0.5)
+        app.watcher.delete(task_id)
+        await asyncio.sleep(10)
+        app.add(site.hope())
+        await asyncio.sleep(3000)
+        assert site.hits == 1
+        await asyncio.sleep(700)
+        assert site.hits > 1
+        assert app.messages() == []
+        await app.watcher.shutdown()
+
+    play()
+
+
+@virtual
+async def test_clearing_the_history_also_removes_the_old_copy(tmp_path, site):
+    app = Lookout(tmp_path / "x.db", site.server)
+    copy = tmp_path / "x.v1.db"
+    copy.write_bytes(b"old")
+    assert app.watcher.clear_history() == 0
+    assert not copy.exists()
+    await app.watcher.shutdown()

@@ -5,11 +5,13 @@ import socket
 import threading
 import time
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
 from mock_server.catalog import create_server
 from mock_server.scenario import Fault, Scenario
+from ticket_assistant.core import http_client
 from ticket_assistant.core.errors import PolicyViolationError
 from ticket_assistant.core.http_client import USER_AGENT, HttpError, HttpResponse, get
 
@@ -107,6 +109,14 @@ def test_server_that_drips_forever_is_cut_off(raw_server, head):
     with pytest.raises(HttpError, match="제때"):
         get(url, timeout=1, total=1)
     assert time.monotonic() - started < 5
+
+
+def test_answer_from_before_the_pc_slept_is_refused(escape, monkeypatch):
+    """절전에서 깨어나면 제한 시간을 재는 타이머보다 응답을 먼저 읽을 수 있다."""
+    moments = iter((0.0, 3600.0))
+    monkeypatch.setattr(http_client, "time", SimpleNamespace(monotonic=lambda: next(moments)))
+    with pytest.raises(HttpError, match="제때"):
+        get(escape.base_url + "/api/products")
 
 
 def test_huge_answer_is_refused(raw_server):

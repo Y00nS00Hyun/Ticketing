@@ -22,7 +22,7 @@ from ticket_assistant.core.errors import (
     WatchError,
 )
 from ticket_assistant.core.events import EventBus, WatchChanged
-from ticket_assistant.core.policy import Capability, is_loopback_url
+from ticket_assistant.core.policy import Capability
 from ticket_assistant.core.redaction import redact
 from ticket_assistant.core.wording import clock_text, moment_text, short_day
 from ticket_assistant.models import (
@@ -86,6 +86,11 @@ class Change:
     after: AvailabilityStatus
 
 
+def _is_certain(status: AvailabilityStatus) -> bool:
+    """열렸는지 닫혔는지 알 수 있는 상태인지."""
+    return status.bookable or status in CLOSED_STATUSES
+
+
 def _confirm(old: SlotState, status: AvailabilityStatus, now: dt.datetime) -> SlotState:
     opens = status.bookable and not old.is_open
     return SlotState(
@@ -109,7 +114,7 @@ def _next_state(
         return replace(
             old, seen=AvailabilityStatus.UNKNOWN, misses=old.misses + 1, absences=absences
         )
-    if seen.bookable or seen in CLOSED_STATUSES:
+    if _is_certain(seen):
         return _confirm(old, seen, now)
     return replace(old, seen=AvailabilityStatus.UNKNOWN, misses=old.misses + 1, absences=0)
 
@@ -181,8 +186,10 @@ class AvailabilityWatcher:
         self._execute = execute or self._in_pool
         self._runner: asyncio.Task[None] | None = None
         self._tasks: dict[str, WatchTask] = {}
-        self._warned: set[str] = set()
-        """조회가 거듭 실패한다고 알린 예약처"""
+        self._failing: set[SlotQuery] = set()
+        """거듭 실패해서 알렸거나, 그 알림에 함께 든 것으로 본 조회"""
+        self._down: set[str] = set()
+        """거듭 실패한다고 알린 뒤로 아직 한 번도 답하지 않은 예약처"""
 
     # 켜고 끄기 ---------------------------------------------------------------
 
@@ -217,10 +224,12 @@ class AvailabilityWatcher:
                     kept[task.id] = self._change(db, task, WatchStatus.PAUSED, reason)
                 else:
                     kept[task.id] = task
+            stopped = self._unsaid(db, kept.values(), now)
         self._database.delete_backups(older_than=now - BACKUP_KEPT)
         self._scheduler.load(self._watches.queries(), self._watches.holds())
         self._tasks = kept | self._tasks
         self._keep(self._tasks.values())
+        self._dispatcher.send(stopped)
 
     def update_settings(self, settings: AppSettings) -> None:
         self._settings = settings
@@ -242,7 +251,7 @@ class AvailabilityWatcher:
         changed = (task.preference, task.channels) != (kept.preference, kept.channels)
         with self._database.connect() as db:
             if changed:
-                self._events.forget_pending(db, task.id)
+                self._events.forget_pending(db, task.id, self._clock.now())
             self._watches.save_task(db, task)
         if changed:
             self._dispatcher.hold_back(task.id)
@@ -292,7 +301,9 @@ class AvailabilityWatcher:
     def clear_history(self) -> int:
         """이력을 지운다. 다시 알리지 않으려고 남긴 알림 기록의 수를 돌려준다."""
         unfinished = [t for t in self._tasks.values() if t.status is not WatchStatus.FINISHED]
-        return self._events.clear(unfinished, self._clock.now())
+        kept = self._events.clear(unfinished, self._clock.now())
+        self._database.delete_backups()
+        return kept
 
     async def products(self, provider: str, site_url: str) -> tuple[WatchProduct, ...]:
         """고를 수 있는 지점과 테마. 이것도 예약처에 묻는 일이라 회차를 물을 때의 규칙을 따른다."""
@@ -342,7 +353,7 @@ class AvailabilityWatcher:
                 self._switch([task], WatchStatus.PAUSED, reason)
                 continue
             moments += [at for at in (task.starts_at, task.ends_at) if at and at > now]
-            if not task.is_running(now):
+            if task.starts_at in moments:
                 continue
             source = self._registry.get(wants.provider).availability_source(wants.site_url)
             interval = max(task.interval_seconds, source.min_interval.total_seconds())
@@ -350,7 +361,8 @@ class AvailabilityWatcher:
             for query, rank in wants.queries(now).items():
                 other = lookups.get(query, Lookup(interval, rank, gap))
                 lookups[query] = Lookup(min(interval, other.interval), min(rank, other.rank), gap)
-        self._warned &= {q.site_url for q in lookups if self._is_failing(q)}
+        self._failing &= lookups.keys()
+        self._down &= {query.site_url for query in self._failing}
         waits = [(moment - now).total_seconds() for moment in moments]
         return Agenda(lookups, min(waits, default=math.inf))
 
@@ -359,15 +371,19 @@ class AvailabilityWatcher:
         try:
             if query not in self._plan().lookups:
                 return  # 차례를 기다리는 사이 필요 없어졌다.
-            wants = self._on(query.site_url)[0].preference
-            source = self._registry.get(wants.provider).availability_source(query.site_url)
+            adapter = self._registry.get(self._on(query.site_url)[0].preference.provider)
+            source = adapter.availability_source(query.site_url)
             with self._database.connect() as db:
                 self._watches.save_query(db, query, self._scheduler.begin(query))
             logger.debug("회차를 조회합니다: %s", query)
             try:
                 reading = await self._execute(source.read, query)
+                if reading.slots and not any(_is_certain(slot.status) for slot in reading.slots):
+                    # 예약처의 표현이 바뀐 것이다. 성공으로 치면 사용자는 취소표가 없다고 여긴다.
+                    raise AvailabilityReadError("회차의 상태를 하나도 알아보지 못했습니다.")
             except (AccessRestrictedError, AvailabilityReadError) as error:
-                self._on_failed(query, error)
+                if self._on(query.site_url) or not adapter.is_local:
+                    self._on_failed(query, error)
             else:
                 self._on_answered(query, reading)
         except Exception as error:
@@ -384,6 +400,8 @@ class AvailabilityWatcher:
         if not tasks:
             return  # 묻는 사이 작업이 모두 지워졌다.
         now = self._clock.now()
+        self._failing.discard(query)
+        self._down.discard(query.site_url)
         with self._database.connect() as db:
             self._watches.save_query(db, query, self._scheduler.finish(query))
             states = self._update_states(db, query, reading, now)
@@ -400,29 +418,26 @@ class AvailabilityWatcher:
         site_url = query.site_url
         restricted = isinstance(error, AccessRestrictedError)
         tasks = self._on(site_url)
-        if not tasks:
-            if restricted and not is_loopback_url(site_url):
-                # 작업을 새로 만들어도 기다리라는 시간은 지켜야 한다.
-                with self._database.connect() as db:
-                    self._block(db, site_url, error)
-            return
         logger.info("회차를 확인하지 못했습니다(%s): %s", query, error)
         blocked: list[WatchTask] = []
         with self._database.connect() as db:
-            record = self._scheduler.finish(query, str(error))
-            self._watches.save_query(db, query, record)
-            self._update_states(db, query, None, self._clock.now())
-            if restricted:
-                blocked = self._block(db, site_url, error)
-            else:
-                if error.retry_after:
-                    hold = self._scheduler.hold(site_url, error.retry_after, str(error))
-                    self._watches.save_hold(db, site_url, hold)
-                if record.failures == 1:
+            if tasks:
+                record = self._scheduler.finish(query, str(error))
+                self._watches.save_query(db, query, record)
+                self._update_states(db, query, None, self._clock.now())
+                if record.failures == 1 and not restricted:
                     detail = f"{short_day(query.date)} · {error}"
                     self._record(db, WatchEventKind.ERROR, self._title(query), detail)
+            # 작업이 모두 지워졌어도, 새로 만들면 기다리라는 시간은 지켜야 한다.
+            if restricted:
+                blocked = self._block(db, site_url, error)
+            elif error.retry_after:
+                hold = self._scheduler.hold(site_url, error.retry_after, str(error))
+                self._watches.save_hold(db, site_url, hold)
         if restricted:
             self._after_block(blocked)
+        elif (error.retry_after or 0) >= HOLD:
+            self._warn_of_failure(site_url, f"{error} {_until(hold)}까지 기다립니다.")
         else:
             self._warn_if_failing(query)
         self._announce(tasks)
@@ -522,24 +537,43 @@ class AvailabilityWatcher:
             self._warn(blocked, "취소표 감시를 멈췄습니다", blocked[0].reason)
 
     def _warn_if_failing(self, query: SlotQuery) -> None:
-        """같은 조회가 거듭 실패하면 예약처마다 한 번 알린다."""
-        wanted, now = self._plan().lookups, self._clock.now()
-        if query in wanted and self._is_failing(query) and query.site_url not in self._warned:
-            self._warned.add(query.site_url)
-            hit = [
-                t
-                for t in self._active()
-                if t.is_running(now) and query in t.preference.queries(now)
-            ]
-            self._warn(
-                hit,
-                "취소표를 확인하지 못하고 있습니다",
-                f"{self._scheduler.failures(query)}번 잇따라 실패했습니다. "
-                f"{self._scheduler.problem(query)} 간격을 늘려 계속 확인합니다.",
-            )
+        """조회가 거듭 실패하면 알린다. 예약처가 통째로 답하지 않는 동안에는 한 번만 알린다.
 
-    def _is_failing(self, query: SlotQuery) -> bool:
-        return self._scheduler.failures(query) >= FAILURES_TO_WARN
+        없어진 날짜처럼 영영 실패하는 조회가 하나 있어도, 그 뒤에 생긴 문제는 알려야 한다.
+        """
+        failures, site_url = self._scheduler.failures(query), query.site_url
+        if failures < FAILURES_TO_WARN or query not in self._plan().lookups:
+            return
+        if query in self._failing:
+            return
+        self._failing.add(query)
+        if site_url in self._down:
+            return
+        self._down.add(site_url)
+        self._warn_of_failure(
+            site_url,
+            f"{self._product(query)} {short_day(query.date)} 조회가 {failures}번 잇따라 "
+            f"실패했습니다. {self._scheduler.problem(query)} 간격을 늘려 계속 확인합니다.",
+        )
+
+    def _warn_of_failure(self, site_url: str, text: str) -> None:
+        """감시는 이어지지만 취소표를 놓칠 수 있다. 그 예약처를 감시하는 작업에 모두 알린다."""
+        now = self._clock.now()
+        tasks = [task for task in self._on(site_url) if task.is_running(now)]
+        self._warn(tasks, "취소표를 확인하지 못하고 있습니다", text)
+
+    def _unsaid(
+        self, db: sqlite3.Connection, tasks: Iterable[WatchTask], now: dt.datetime
+    ) -> list[AlertRow]:
+        """꺼지기 전에 알리지 못한 문제 가운데 아직 그대로인 것. 나머지는 버린다.
+
+        멈춘 감시는 앱을 다시 켜도 멈춰 있다. 거듭 실패하던 조회는 또 실패할 때 새로 알린다.
+        """
+        reasons = [task.reason for task in tasks if task.reason]
+        rows = self._events.unsent_problems(db)
+        still = [row for row in rows if any(row.content.text.endswith(r) for r in reasons)]
+        self._events.skip(db, [row.id for row in rows if row not in still], now)
+        return still
 
     def _on_error(self, error: Exception) -> None:
         self._on_trouble(error, self._active())
@@ -699,13 +733,15 @@ class AvailabilityWatcher:
     def _name(self, task: WatchTask) -> str:
         return f"{self._registry.name_of(task.preference.provider)} · {task.title}"
 
+    def _product(self, query: SlotQuery) -> str:
+        """지점과 테마."""
+        items = (item for task in self._on(query.site_url) for item in task.preference.priorities)
+        titles = (item.product.title for item in items if item.product.id == query.product)
+        return next(titles, query.product)
+
     def _title(self, query: SlotQuery) -> str:
-        for task in self._on(query.site_url):
-            for item in task.preference.priorities:
-                if item.product.id == query.product:
-                    name = self._registry.name_of(task.preference.provider)
-                    return f"{name} · {item.product.title}"
-        return query.product
+        provider = self._on(query.site_url)[0].preference.provider
+        return f"{self._registry.name_of(provider)} · {self._product(query)}"
 
     # 화면에 보여 줄 것 -----------------------------------------------------------
 

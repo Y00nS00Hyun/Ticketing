@@ -34,6 +34,9 @@ RETRY_DELAYS = (5.0, 30.0)
 """보내지 못했을 때 다시 보내기까지 기다리는 시간(초). 그래도 안 되면 그만둔다."""
 LOCAL_LIMIT = 10.0
 """화면이 알림을 보여 주었다고 답하기를 기다리는 시간(초)."""
+CONFIRMED_FOR = 60.0
+"""회차를 확인한 지 이만큼(초) 지났으면 보내지 않고 다음 응답을 기다린다. 다시 보내려고 기다리는
+사이에 PC가 절전에 들어갔거나, 채널이 오래 기다리라고 한 때에 묵은 소식을 보내지 않는다."""
 BRIEF_SLOTS = 3
 """짧은 알림에 적는 회차의 수."""
 
@@ -258,6 +261,7 @@ class NotificationDispatcher:
                 and state.is_open
                 and not state.misses
                 and state.opening == row.opening
+                and (now - state.confirmed_at).total_seconds() <= CONFIRMED_FOR
                 and row.slot.starts_at > now
                 and self._is_running(row.task_id)
             ):

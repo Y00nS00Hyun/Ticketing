@@ -192,6 +192,13 @@ class EventRepository:
         )
         return [AlertRow.of(row) for row in found]
 
+    def unsent_problems(self, db: sqlite3.Connection) -> list[AlertRow]:
+        """아직 보내지 못한 문제 알림."""
+        found = db.execute(
+            _SELECT_ROWS + "WHERE status = ? AND slot IS NULL ORDER BY id", (AlertStatus.PENDING,)
+        )
+        return [AlertRow.of(row) for row in found]
+
     def pending(self, db: sqlite3.Connection, alert_id: str, channel: ChannelId) -> list[AlertRow]:
         found = db.execute(
             _SELECT_ROWS + "WHERE alert_id = ? AND channel = ? AND status = ? ORDER BY id",
@@ -253,16 +260,26 @@ class EventRepository:
             (AlertStatus.SKIPPED, utc_text(now), AlertStatus.PENDING, task_id),
         )
 
-    def _skip_problems(self, db: sqlite3.Connection, now: dt.datetime) -> None:
-        """앱이 꺼진 사이에 남은 문제 알림은 이미 지난 일이다."""
-        db.execute(
-            "UPDATE notification_history SET status = ?, updated_at = ? "
-            "WHERE status = ? AND task_id IS NULL",
-            (AlertStatus.SKIPPED, utc_text(now), AlertStatus.PENDING),
-        )
+    def forget_pending(self, db: sqlite3.Connection, task_id: str, now: dt.datetime) -> None:
+        """조건을 고쳤으므로 아직 보내지 않은 것은 처음부터 다시 고른다.
 
-    def forget_pending(self, db: sqlite3.Connection, task_id: str) -> None:
-        """조건을 고쳤으므로 아직 보내지 않은 것은 처음부터 다시 고른다."""
+        이미 다른 채널로 알린 열림은 다시 고르지 않으므로, 지우지 않고 보내지 않았다고 남긴다.
+        """
+        db.execute(
+            "UPDATE notification_history AS mine SET status = ?, updated_at = ? "
+            "WHERE task_id = ? AND status = ? AND EXISTS ("
+            "SELECT 1 FROM notification_history AS other "
+            "WHERE (other.task_id, other.run, other.slot, other.opening) "
+            "= (mine.task_id, mine.run, mine.slot, mine.opening) AND other.status IN (?, ?))",
+            (
+                AlertStatus.SKIPPED,
+                utc_text(now),
+                task_id,
+                AlertStatus.PENDING,
+                AlertStatus.SENT,
+                AlertStatus.FAILED,
+            ),
+        )
         db.execute(
             "DELETE FROM notification_history WHERE task_id = ? AND status = ?",
             (task_id, AlertStatus.PENDING),
@@ -289,7 +306,6 @@ class EventRepository:
         self._delete_rows(
             db, [i for i, slot in rows if slot is None or SlotKey.parse(slot).starts_at < now]
         )
-        self._skip_problems(db, now)
         self.skip(db, [row.id for row in self.unsent(db) if row.slot.starts_at <= now], now)
 
     def clear(self, tasks: Iterable[WatchTask], now: dt.datetime) -> int:

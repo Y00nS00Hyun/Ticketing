@@ -165,9 +165,30 @@ async def test_waits_longer_when_the_channel_asks_to(tmp_path):
     desk.phone.problems = [DeliveryError("너무 잦습니다.", retry_after=90)]
     desk.see("19:00")
     desk.send(row())
-    await asyncio.sleep(200)
-    assert desk.phone.tried[1] - desk.phone.tried[0] == 90
+    await asyncio.sleep(60)
+    desk.see("19:00")
+    desk.dispatcher.send(desk.rows())
+    await asyncio.sleep(140)
+    assert [at - desk.phone.tried[0] for at in desk.phone.tried] == [0, 90]
     assert desk.statuses() == [SENT]
+
+
+@virtual
+async def test_old_news_waits_for_the_next_answer(tmp_path):
+    """다시 보내려고 기다리는 사이에 PC가 절전에 들어갔다 깨어났다."""
+    desk = Desk(tmp_path)
+    desk.phone.problems = [DeliveryError("연결하지 못했습니다.")]
+    desk.see("19:00")
+    desk.send(row())
+    await asyncio.sleep(1)
+    asyncio.get_running_loop().skipping.now += 3600
+    await asyncio.sleep(60)
+    assert (len(desk.phone.tried), desk.statuses()) == (1, [PENDING])
+    desk.see("19:00")
+    desk.dispatcher.send(desk.rows())
+    await asyncio.sleep(1)
+    [message] = desk.phone.received
+    assert message.body.endswith("13:01:01에 확인했습니다. 그사이 매진됐을 수 있습니다.")
 
 
 @virtual
@@ -201,6 +222,7 @@ async def test_bug_in_a_channel_counts_as_a_failure(tmp_path):
         {"status": AvailabilityStatus.SOLD_OUT},
         {"misses": 1},
         {"opening": 2},
+        {"confirmed_at": NOON - dt.timedelta(minutes=1)},
         {"started": True},
         {"paused": True},
     ],
@@ -220,6 +242,7 @@ def test_everything_is_looked_at_again_right_before_sending(tmp_path, change):
             desk.clock.start = slot("19:00").starts_at - dt.timedelta(
                 seconds=asyncio.get_running_loop().time()
             )
+            desk.see("19:00", "20:30")
         elif "paused" in change:
             desk.running = False
         else:
@@ -240,7 +263,7 @@ async def test_sent_message_is_recorded_even_if_the_user_changed_the_task(tmp_pa
     desk.send(row())
     await asyncio.sleep(1)
     with desk.database.connect() as db:
-        desk.events.forget_pending(db, "t")
+        desk.events.forget_pending(db, "t", desk.clock.now())
     desk.dispatcher.hold_back("t")
     assert [found.slot for found in desk.dispatcher.carrying(desk.task)] == [slot("19:00")]
     await asyncio.sleep(60)
@@ -257,7 +280,7 @@ async def test_failure_after_a_change_is_not_retried(tmp_path):
     desk.send(row())
     await asyncio.sleep(1)
     with desk.database.connect() as db:
-        desk.events.forget_pending(db, "t")
+        desk.events.forget_pending(db, "t", desk.clock.now())
     await asyncio.sleep(60)
     assert (len(desk.phone.tried), desk.rows()) == (1, [])
 
@@ -272,6 +295,7 @@ async def test_pause_stops_the_retry_and_keeps_the_record(tmp_path):
     desk.dispatcher.hold_back("t")
     await asyncio.sleep(600)
     assert (len(desk.phone.tried), desk.statuses()) == (1, [PENDING])
+    desk.see("19:00")
     desk.dispatcher.send(desk.rows())
     await asyncio.sleep(1)
     assert desk.statuses() == [SENT]
