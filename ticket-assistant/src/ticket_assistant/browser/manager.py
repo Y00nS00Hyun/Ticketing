@@ -9,9 +9,11 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from functools import partial
@@ -560,28 +562,44 @@ class BrowserManager:
         if self._options.kind is not BrowserKind.CHROMIUM:
             return True
         playwright = await self._one_at_a_time(self._ensure_driver)
-        return await asyncio.to_thread(Path(playwright.chromium.executable_path).exists)
+        program = Path(playwright.chromium.executable_path)
+        # 압축을 풀다 멈춘 폴더에도 실행 파일은 있다. 끝까지 설치된 폴더에만 이 표시가 있다.
+        marks = [folder / "INSTALLATION_COMPLETE" for folder in program.parents]
+        return await asyncio.to_thread(lambda: program.exists() and any(m.exists() for m in marks))
 
 
-def install_chromium() -> tuple[bool, str]:
-    """앱 전용 Chromium을 내려받는다. 시간이 걸리므로 별도 스레드에서 부른다."""
+async def install_chromium() -> None:
+    """앱 전용 Chromium을 내려받는다. 몇 분 걸릴 수 있다. 취소하면 내려받기를 멈추고 받던 것을 지운다."""
     # 버전을 고정한 Playwright의 내부 함수다. 실행 파일에는 `python -m playwright`가 없다.
     from playwright._impl._driver import compute_driver_executable, get_driver_env
 
     node, cli = compute_driver_executable()
-    env = {**get_driver_env()}
-    if browsers := os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
-        env["PLAYWRIGHT_BROWSERS_PATH"] = browsers
-    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    result = subprocess.run(  # noqa: S603 - Playwright 패키지에 든 실행 파일과 고정 인수만 쓴다
-        [node, cli, "install", "chromium"],
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=flags,
-        check=False,
-    )
-    lines = (result.stderr or result.stdout).strip().splitlines()
-    return result.returncode == 0, lines[-1] if lines else ""
+    with tempfile.TemporaryDirectory(prefix="ticket-assistant-", ignore_cleanup_errors=True) as tmp:
+        env = {**get_driver_env(), "TEMP": tmp, "TMP": tmp}
+        if browsers := os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+            env["PLAYWRIGHT_BROWSERS_PATH"] = browsers
+        installer = await asyncio.create_subprocess_exec(
+            node,
+            cli,
+            "install",
+            "chromium",
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        try:
+            output, _ = await installer.communicate()
+        except asyncio.CancelledError:
+            installer.kill()
+            # 파일을 받는 일은 다른 프로세스가 한다. 그 프로세스도 따라 끝나야 받던 것을 지울 수 있다.
+            await installer.communicate()
+            raise
+    if installer.returncode:
+        text = output.decode("utf-8", "replace")
+        logger.error("브라우저 설치 실패:\n%s", text)
+        found = re.search(r"^Error: (.{1,200})", text, re.MULTILINE)
+        raise BrowserUnavailableError(
+            "브라우저를 설치하지 못했습니다. 인터넷 연결과 디스크의 남은 공간을 확인해 주세요."
+            + (f" ({found[1]})" if found else "")
+        )

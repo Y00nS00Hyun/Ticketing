@@ -156,6 +156,7 @@ class SettingsPage(Page):
         self.lead.setSpecialValueText("열지 않음")
         self.install_button = button("앱 전용 브라우저 설치", self._install)
         self.install_note = label("", "muted", wrap=True)
+        self._installing = False
         self.open_with.activated.connect(
             lambda _: self._save(open_with=self.open_with.currentData())
         )
@@ -238,23 +239,31 @@ class SettingsPage(Page):
         self._context.bridge.check_installed(self._show_installed)
 
     def _show_installed(self, installed: bool) -> None:
+        if self._installing:
+            return
         self.install_button.setEnabled(not installed)
-        self.install_note.setText("설치돼 있습니다." if installed else "약 200MB를 내려받습니다.")
+        self.install_note.setText("설치돼 있습니다." if installed else "약 460MB를 내려받습니다.")
 
     def _save(self, **changes) -> None:
         self._context.save_settings(**changes)
 
     def _install(self) -> None:
+        self._installing = True
         self.install_button.setEnabled(False)
         self.install_note.setText("내려받는 중입니다. 몇 분 걸릴 수 있습니다.")
 
+        def installed(_) -> None:
+            self._installing = False
+            self._show_installed(True)
+
         def failed() -> None:
+            self._installing = False
             self.install_button.setEnabled(True)
             self.install_note.setText(
                 "설치하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요."
             )
 
-        self._context.bridge.install_browser(lambda _: self._show_installed(True), failed)
+        self._context.bridge.install_browser(installed, failed)
 
     def _correct_time(self, checked: bool) -> None:
         self._save(use_time_correction=checked)

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import time
+from pathlib import Path
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
@@ -385,6 +386,25 @@ async def test_missing_browser_is_explained(tmp_path, monkeypatch):
         assert not await manager.is_installed()
         with pytest.raises(BrowserUnavailableError, match="설치돼 있지 않습니다"):
             await manager.ensure_started()
+    finally:
+        await manager.stop()
+
+
+def leave_file(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+
+async def test_half_installed_browser_counts_as_missing(tmp_path, monkeypatch):
+    """압축을 풀다 멈춘 폴더에도 실행 파일은 있다. 설치된 것으로 보면 다시 설치할 길이 없다."""
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))
+    manager = BrowserManager(BrowserOptions(headless=True), EventBus())
+    try:
+        program = Path((await manager._ensure_driver()).chromium.executable_path)
+        leave_file(program)
+        assert not await manager.is_installed()
+        leave_file(program.parents[1] / "INSTALLATION_COMPLETE")
+        assert await manager.is_installed()
     finally:
         await manager.stop()
 

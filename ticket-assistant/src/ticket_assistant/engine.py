@@ -196,11 +196,8 @@ class Engine:
         await self._forget_login()
 
     async def install_browser(self) -> None:
-        """앱 전용 브라우저를 내려받는다. 몇 분 걸릴 수 있다."""
-        installed, message = await asyncio.to_thread(install_chromium)
-        if not installed:
-            logger.error("브라우저 설치 실패: %s", message)
-            raise BrowserUnavailableError(f"브라우저를 설치하지 못했습니다. {message}")
+        """앱 전용 브라우저를 내려받는다. 그사이 앱을 끄면 내려받기도 멈춘다."""
+        await install_chromium()
 
     def stop(self, timeout: float = 15.0) -> bool:
         """세션과 브라우저를 정리하고 스레드를 끝낸다."""

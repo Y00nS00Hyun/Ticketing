@@ -1,10 +1,14 @@
 """설정 화면: 바꾼 내용이 바로 적용되고, 확인되지 않은 기능은 묻고 켠다."""
 
+import threading
+
 import pytest
 from PySide6.QtWidgets import QComboBox
 
 from tests.gui.desk import Desk, buttons, click
+from tests.support import until
 from ticket_assistant.config.settings import AppSettings, BrowserKind, OpenWith, ProviderSettings
+from ticket_assistant.core.errors import BrowserUnavailableError
 from ticket_assistant.core.policy import Capability, PolicyStatus
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.gui.pages import settings as settings_module
@@ -158,8 +162,13 @@ def test_time_correction_can_be_switched_off(desk, page, qtbot):
 
 
 def test_browser_installation_reports_failure_and_success(desk, page, qtbot, monkeypatch):
-    results = [(False, "연결할 수 없습니다"), (True, "")]
-    monkeypatch.setattr("ticket_assistant.engine.install_chromium", lambda: results.pop(0))
+    problems = [BrowserUnavailableError("연결할 수 없습니다"), None]
+
+    async def install():
+        if problem := problems.pop(0):
+            raise problem
+
+    monkeypatch.setattr("ticket_assistant.engine.install_chromium", install)
     # 화면을 열 때 시작한 설치 확인이 끝나기를 기다린다.
     qtbot.waitUntil(lambda: bool(page.install_note.text()), timeout=10_000)
     page.install_button.setEnabled(True)
@@ -168,6 +177,33 @@ def test_browser_installation_reports_failure_and_success(desk, page, qtbot, mon
     assert "연결할 수 없습니다" in desk.window.notice.text
     assert buttons(page)["앱 전용 브라우저 설치"].isEnabled()
     click(page, "앱 전용 브라우저 설치")
+    qtbot.waitUntil(lambda: page.install_note.text() == "설치돼 있습니다.")
+
+
+def test_installation_goes_on_while_another_page_is_open(desk, page, qtbot, monkeypatch):
+    """다른 화면에 다녀왔다고 단추가 다시 눌리면, 내려받기가 두 번 겹친다."""
+    done = threading.Event()
+    checks = []
+
+    async def install():
+        await until(done.is_set)
+
+    async def is_installed():
+        checks.append(done.is_set())
+        return done.is_set()
+
+    qtbot.waitUntil(lambda: bool(page.install_note.text()), timeout=10_000)
+    monkeypatch.setattr("ticket_assistant.engine.install_chromium", install)
+    monkeypatch.setattr(desk.engine.browser, "is_installed", is_installed)
+    page.install_button.setEnabled(True)
+    click(page, "앱 전용 브라우저 설치")
+    desk.window.go_to("logs")
+    desk.window.go_to("settings")
+    qtbot.waitUntil(lambda: bool(checks))
+    qtbot.wait(100)
+    assert not page.install_button.isEnabled()
+    assert "내려받는 중" in page.install_note.text()
+    done.set()
     qtbot.waitUntil(lambda: page.install_note.text() == "설치돼 있습니다.")
 
 

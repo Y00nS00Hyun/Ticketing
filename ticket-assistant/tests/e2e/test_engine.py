@@ -1,7 +1,9 @@
 """엔진 스레드의 시작과 종료. 실제 Playwright 드라이버와 Chromium을 쓴다."""
 
 import asyncio
+import contextlib
 import datetime as dt
+import socket
 import time
 
 import pytest
@@ -69,6 +71,42 @@ def test_stops_while_the_browser_is_opening(engine, monkeypatch, stuck):
     while is_running(driver):
         assert time.monotonic() < deadline, "앱이 끝났는데 드라이버가 남아 있다"
         time.sleep(0.05)
+
+
+@pytest.fixture
+def download_host(tmp_path, monkeypatch):
+    """브라우저를 내려받을 곳. 연결은 받지만 답하지 않는다."""
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "browsers"))
+    for name in ("TEMP", "TMP"):
+        monkeypatch.setenv(name, str(tmp_path))
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(20)
+        port = server.getsockname()[1]
+        monkeypatch.setenv("PLAYWRIGHT_DOWNLOAD_HOST", f"http://127.0.0.1:{port}")
+        yield server
+
+
+def test_failed_installation_tells_the_reason(engine, download_host):
+    download_host.close()
+    with pytest.raises(BrowserUnavailableError, match=r"설치하지 못했습니다.*ECONNREFUSED"):
+        engine.submit(engine.install_browser()).result(30)
+
+
+def test_quitting_stops_the_download(engine, download_host, tmp_path):
+    """앱을 껐는데 내려받는 프로세스가 남거나, 받다 만 수백 MB가 남으면 안 된다."""
+    before = set(tmp_path.iterdir())
+    engine.submit(engine.install_browser())
+    connection, _ = download_host.accept()
+    with connection:
+        connection.settimeout(10)
+        assert connection.recv(65536).startswith(b"GET ")
+        assert set(tmp_path.iterdir()) - before
+        started = time.perf_counter()
+        assert engine.stop(timeout=10)
+        assert time.perf_counter() - started < 5
+        with contextlib.suppress(ConnectionResetError):
+            assert connection.recv(1) == b"", "내려받던 프로세스가 남아 있다"
+    assert not {path.name for path in set(tmp_path.iterdir()) - before} - {"browsers"}
 
 
 def test_browser_can_be_restarted_but_not_during_a_plan(engine):
