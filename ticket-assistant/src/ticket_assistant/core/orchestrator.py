@@ -52,6 +52,11 @@ class Orchestrator:
     def active_plan_ids(self) -> tuple[str, ...]:
         return tuple(self._sessions)
 
+    @property
+    def openings(self) -> tuple[dt.datetime, ...]:
+        """진행 중인 예약들의 오픈 시각"""
+        return tuple(session.plan.opening_datetime for session in self._sessions.values())
+
     def session(self, plan_id: str) -> ReservationSession | None:
         return self._sessions.get(plan_id)
 
