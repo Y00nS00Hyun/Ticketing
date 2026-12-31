@@ -114,6 +114,5 @@ uv run python scripts/build.py       # 실행 파일 만들기와 자체 점검
 | [CLAUDE.md](CLAUDE.md) | 명령과 지켜야 할 규칙 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 코드 구조와 예약이 진행되는 과정 |
 | [docs/PLAN.md](docs/PLAN.md) | 범위와 단계별 완료 기준 |
-| [docs/PROGRESS.md](docs/PROGRESS.md) | 진행 상태와 시험 결과 |
 | [docs/PROVIDER_POLICY.md](docs/PROVIDER_POLICY.md) | 예약처별 허용 기능과 근거 |
 | [docs/LICENSES.md](docs/LICENSES.md) | 쓰는 라이브러리의 라이선스 |
