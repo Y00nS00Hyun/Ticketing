@@ -21,6 +21,7 @@ _MELODIES: dict[AlertKind, tuple[tuple[int, float], ...]] = {
     AlertKind.OPENED: ((1047, 0.12), (1319, 0.12), (1568, 0.12), (2093, 0.30)),
     AlertKind.ACTION: ((988, 0.12), (0, 0.05), (988, 0.12), (0, 0.05), (1319, 0.2)),
     AlertKind.PROBLEM: ((523, 0.18), (0, 0.05), (392, 0.30)),
+    AlertKind.AVAILABLE: ((1568, 0.09), (0, 0.04), (1568, 0.09), (0, 0.04), (2093, 0.28)),
 }
 
 

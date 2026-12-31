@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import colorsys
 import datetime as dt
+from collections.abc import Sequence
 
 from PySide6.QtCore import QDate, QTime
 
 from ticket_assistant.core.wording import clock_text, moment_text, short_day
-from ticket_assistant.models import ReservationPlan
+from ticket_assistant.models import KST, AlertMessage, ReservationPlan
 
 __all__ = ["clock_text", "moment_text", "short_day"]
 
@@ -19,6 +20,33 @@ def won_text(amount: int | None) -> str:
 
 def times_text(times: list[dt.time]) -> str:
     return ", ".join(clock_text(t) for t in times)
+
+
+def when_text(moment: dt.datetime, now: dt.datetime) -> str:
+    """오늘이면 시각만 적는다."""
+    local = moment.astimezone(KST)
+    if local.date() == now.astimezone(KST).date():
+        return f"{local:%H:%M:%S}"
+    return moment_text(moment)
+
+
+def days_text(days: Sequence[dt.date]) -> str:
+    """days는 이른 날부터다."""
+    first, last = days[0], days[-1]
+    if first == last:
+        return short_day(first)
+    text = f"{short_day(first)} ~ {short_day(last)}"
+    return text if len(days) == (last - first).days + 1 else f"{text} 가운데 {len(days)}일"
+
+
+def span_text(start: dt.time, end: dt.time | None) -> str:
+    return clock_text(start) if end is None else f"{clock_text(start)}~{clock_text(end)}"
+
+
+def alert_line(message: AlertMessage) -> str:
+    """취소표 알림의 내용을 한 줄로. 주소는 화면에서 단추가 대신한다."""
+    lines = message.body.splitlines()
+    return " · ".join(line.removeprefix("- ") for line in lines if line != message.url)
 
 
 def conditions(plan: ReservationPlan) -> list[str]:

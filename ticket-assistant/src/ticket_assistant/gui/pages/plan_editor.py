@@ -3,25 +3,18 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable
-from typing import Any
 
 from pydantic import ValidationError
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QComboBox,
-    QDateEdit,
-    QDateTimeEdit,
     QDialog,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QPlainTextEdit,
     QSpinBox,
     QTimeEdit,
@@ -41,7 +34,9 @@ from ticket_assistant.gui.text import (
 )
 from ticket_assistant.gui.widgets import (
     Card,
+    OrderedList,
     button,
+    date_edit,
     guard_wheel,
     label,
     row,
@@ -66,93 +61,12 @@ _FIELD_NAMES = {
 }
 
 
-class OrderedList(QWidget):
-    """순서가 있는 시간·날짜 목록. 위에 있을수록 먼저 고려한다."""
-
-    changed = Signal()
-
-    def __init__(
-        self,
-        name: str,
-        source: QDateTimeEdit,
-        read: Callable[[], Any],
-        show: Callable[[Any], str],
-    ) -> None:
-        super().__init__()
-        self._read, self._show = read, show
-        self.view = QListWidget()
-        self.view.setAccessibleName(name)
-        self.view.setFixedHeight(104)
-        self.view.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.view.model().rowsMoved.connect(self.changed)
-        self.add_button = button("추가", self.add)
-        # 날짜·시각 입력칸은 자신의 returnPressed를 내지 않는다.
-        source.lineEdit().returnPressed.connect(self.add)
-        buttons = QVBoxLayout()
-        buttons.setSpacing(4)
-        buttons.addWidget(button("위로", lambda: self._move(-1), "quiet"))
-        buttons.addWidget(button("아래로", lambda: self._move(1), "quiet"))
-        buttons.addWidget(button("빼기", self._remove, "quiet"))
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        layout.addWidget(label(name))
-        top = QHBoxLayout()
-        top.addWidget(source, 1)
-        top.addWidget(self.add_button)
-        layout.addLayout(top)
-        bottom = QHBoxLayout()
-        bottom.addWidget(self.view, 1)
-        bottom.addLayout(buttons)
-        layout.addLayout(bottom)
-
-    @property
-    def values(self) -> list:
-        return [self.view.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.view.count())]
-
-    def set_values(self, values: list) -> None:
-        self.view.clear()
-        for value in values:
-            self._append(value)
-        self.changed.emit()
-
-    def _append(self, value: Any) -> None:
-        item = QListWidgetItem(self._show(value))
-        item.setData(Qt.ItemDataRole.UserRole, value)
-        self.view.addItem(item)
-
-    def add(self) -> None:
-        value = self._read()
-        if value not in self.values:
-            self._append(value)
-            self.changed.emit()
-
-    def _remove(self) -> None:
-        if (index := self.view.currentRow()) >= 0:
-            self.view.takeItem(index)
-            self.changed.emit()
-
-    def _move(self, step: int) -> None:
-        index = self.view.currentRow()
-        if index >= 0 and 0 <= index + step < self.view.count():
-            self.view.insertItem(index + step, self.view.takeItem(index))
-            self.view.setCurrentRow(index + step)
-            self.changed.emit()
-
-
 def _time_list(name: str) -> OrderedList:
     source = QTimeEdit()
     source.setDisplayFormat("HH:mm")
     source.setTime(to_qtime(dt.time(19, 0)))
     source.setAccessibleName(f"{name} 입력")
     return OrderedList(name, source, lambda: to_time(source.time()), clock_text)
-
-
-def _date_edit(day: dt.date) -> QDateEdit:
-    edit = QDateEdit(to_qdate(day))
-    edit.setCalendarPopup(True)
-    edit.setDisplayFormat("yyyy년 M월 d일 (ddd)")
-    return edit
 
 
 class PlanEditor(QDialog):
@@ -212,9 +126,9 @@ class PlanEditor(QDialog):
 
         # 언제 열리나
         self.has_day = QCheckBox("이용 날짜 정하기")
-        self.day = _date_edit(today + dt.timedelta(days=7))
+        self.day = date_edit(today + dt.timedelta(days=7))
         self.has_day.setMinimumHeight(self.day.sizeHint().height())
-        self.opening_day = _date_edit(today + dt.timedelta(days=1))
+        self.opening_day = date_edit(today + dt.timedelta(days=1))
         self.opening_time = QTimeEdit(to_qtime(dt.time(20, 0)))
         self.opening_time.setDisplayFormat("HH:mm:ss")
         self._rule_button = button("지점 규칙으로 계산", self._use_rule)
@@ -230,7 +144,7 @@ class PlanEditor(QDialog):
         # 조건
         self.preferred = _time_list("희망 시간")
         self.alternative = _time_list("대체 시간")
-        extra_day = _date_edit(today + dt.timedelta(days=8))
+        extra_day = date_edit(today + dt.timedelta(days=8))
         extra_day.setAccessibleName("대체 날짜 입력")
         self.other_days = OrderedList(
             "대체 날짜", extra_day, lambda: to_date(extra_day.date()), short_day

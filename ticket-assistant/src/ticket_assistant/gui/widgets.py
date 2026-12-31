@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Callable, Sequence
+from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
     QComboBox,
+    QDateEdit,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -29,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.gui import theme
+from ticket_assistant.gui.text import to_qdate
 
 BADGE_COLORS = {
     State.IDLE: (theme.MUTED, "#E8ECEA"),
@@ -305,6 +310,7 @@ class Table(_EmptyText, QTableWidget):
     def __init__(self, name: str, headers: Sequence[str], stretch: int, empty: str = "") -> None:
         super().__init__(0, len(headers))
         self._content: tuple = ()
+        self._rows: tuple[int, int] | None = None
         self.empty_text = empty
         self.setAccessibleName(name)
         self.setHorizontalHeaderLabels(list(headers))
@@ -320,6 +326,23 @@ class Table(_EmptyText, QTableWidget):
         header.setHighlightSections(False)
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(stretch, QHeaderView.ResizeMode.Stretch)
+
+    def fit_rows(self, least: int, most: int) -> None:
+        """높이를 줄 수에 맞춘다. most보다 많으면 표 안에서 스크롤한다."""
+        self._rows = least, most
+        self._fit()
+
+    def _fit(self) -> None:
+        if self._rows is not None:
+            least, most = self._rows
+            lines = min(max(self.rowCount(), least), most)
+            line = self.verticalHeader().defaultSectionSize()
+            self.setFixedHeight(self.horizontalHeader().sizeHint().height() + lines * line)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # 머리글의 높이는 모양을 입은 뒤에야 정해진다.
+        self._fit()
 
     def fill(self, rows: Sequence[Sequence[str]], keys: Sequence[str] | None = None) -> None:
         """표를 새로 채운다. keys를 주면 고르고 있던 줄을 유지한다."""
@@ -338,6 +361,7 @@ class Table(_EmptyText, QTableWidget):
                 self.setItem(r, c, QTableWidgetItem(value))
             if keys is not None:
                 self.item(r, 0).setData(Qt.ItemDataRole.UserRole, keys[r])
+        self._fit()
         self.clearSelection()
         if keys is not None and chosen in keys:
             self.selectRow(keys.index(chosen))
@@ -366,6 +390,118 @@ class Table(_EmptyText, QTableWidget):
         else:
             QToolTip.hideText()
         return True
+
+
+class OrderedList(QWidget):
+    """순서가 있는 목록. 위에 있을수록 먼저 고려하고, 끌어서 순서를 바꾼다."""
+
+    changed = Signal()
+
+    def __init__(
+        self,
+        name: str,
+        source: QWidget,
+        read: Callable[[], Any],
+        show: Callable[[Any], str],
+        *,
+        ranked: bool = False,
+    ) -> None:
+        """source는 넣을 값을 고르는 칸이다. read는 그 값을 읽고, 넣을 수 없는 값이면 None을 준다.
+
+        ranked면 줄마다 순위를 붙이고, 고른 줄을 다른 값으로 바꿀 수 있게 한다.
+        """
+        super().__init__()
+        self._read, self._show, self._ranked = read, show, ranked
+        self.view = QListWidget()
+        self.view.setAccessibleName(name)
+        self.view.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.view.model().rowsMoved.connect(self._renew)
+        self.add_button = button("추가", self.add)
+        self.replace_button = button("고른 항목 바꾸기", self.replace)
+        self.replace_button.setVisible(ranked)
+        self.replace_button.setEnabled(False)
+        self.view.itemSelectionChanged.connect(
+            lambda: self.replace_button.setEnabled(bool(self.view.selectedItems()))
+        )
+        if ranked:
+            self.view.setMinimumHeight(150)
+        else:
+            self.view.setFixedHeight(104)
+        if isinstance(source, QAbstractSpinBox):
+            # 날짜·시각 입력칸은 자신의 returnPressed를 내지 않는다.
+            source.lineEdit().returnPressed.connect(self.add)
+        buttons = QVBoxLayout()
+        buttons.setSpacing(4)
+        buttons.addWidget(button("위로", lambda: self._move(-1), "quiet"))
+        buttons.addWidget(button("아래로", lambda: self._move(1), "quiet"))
+        buttons.addWidget(button("빼기", self._remove, "quiet"))
+        buttons.addStretch(1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        if not ranked:
+            layout.addWidget(label(name))
+        top = QHBoxLayout()
+        top.addWidget(source, 1)
+        for choice in (self.add_button, self.replace_button):
+            top.addWidget(choice, 0, Qt.AlignmentFlag.AlignBottom)
+        layout.addLayout(top)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.view, 1)
+        bottom.addLayout(buttons)
+        layout.addLayout(bottom)
+
+    @property
+    def values(self) -> list:
+        return [self.view.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.view.count())]
+
+    def set_values(self, values: Sequence) -> None:
+        self.view.clear()
+        for value in values:
+            self._append(value)
+        self._renew()
+
+    def _append(self, value: Any) -> None:
+        item = QListWidgetItem(self._show(value))
+        item.setData(Qt.ItemDataRole.UserRole, value)
+        self.view.addItem(item)
+
+    def _renew(self) -> None:
+        if self._ranked:
+            for rank, value in enumerate(self.values):
+                self.view.item(rank).setText(f"{rank + 1}순위   {self._show(value)}")
+        self.changed.emit()
+
+    def add(self) -> None:
+        value = self._read()
+        if value is not None and value not in self.values:
+            self._append(value)
+            self._renew()
+
+    def replace(self) -> None:
+        item, value = self.view.currentItem(), self._read()
+        if item is not None and value is not None and value not in self.values:
+            item.setData(Qt.ItemDataRole.UserRole, value)
+            self._renew()
+
+    def _remove(self) -> None:
+        if (index := self.view.currentRow()) >= 0:
+            self.view.takeItem(index)
+            self._renew()
+
+    def _move(self, step: int) -> None:
+        index = self.view.currentRow()
+        if index >= 0 and 0 <= index + step < self.view.count():
+            self.view.insertItem(index + step, self.view.takeItem(index))
+            self.view.setCurrentRow(index + step)
+            self._renew()
+
+
+def date_edit(day: dt.date) -> QDateEdit:
+    edit = QDateEdit(to_qdate(day))
+    edit.setCalendarPopup(True)
+    edit.setDisplayFormat("yyyy년 M월 d일 (ddd)")
+    return edit
 
 
 def confirm(parent: QWidget, title: str, text: str, yes: str, *, danger: bool = False) -> bool:

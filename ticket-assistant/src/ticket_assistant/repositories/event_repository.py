@@ -8,7 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from ticket_assistant.models import (
@@ -20,6 +20,7 @@ from ticket_assistant.models import (
     SlotKey,
     SlotQuery,
     SlotState,
+    WatchEventKind,
     WatchTask,
 )
 from ticket_assistant.services.repository import Repository, utc_text
@@ -31,6 +32,7 @@ _SELECT_ROWS = (
     "SELECT id, alert_id, channel, status, attempts, updated_at, task_id, run, slot, opening, "
     "payload FROM notification_history "
 )
+_WITH_STATUS = "WHERE status IN (SELECT value FROM json_each(?)) "
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,15 +155,22 @@ class EventRepository:
             ],
         )
 
-    def history(self, limit: int = 500) -> list[HistoryLine]:
-        """사건과 알림을 최근 것부터. 한 통에 담은 회차는 한 줄로 묶는다."""
+    def history(
+        self,
+        limit: int = 500,
+        kinds: Sequence[WatchEventKind] = tuple(WatchEventKind),
+        statuses: Sequence[AlertStatus] = tuple(AlertStatus),
+    ) -> list[HistoryLine]:
+        """고른 종류의 사건과 알림을 최근 것부터. 한 통에 담은 회차는 한 줄로 묶는다."""
         with self._database.connect() as db:
             events = db.execute(
-                "SELECT payload FROM availability_events ORDER BY at DESC, id DESC LIMIT ?",
-                (limit,),
+                "SELECT payload FROM availability_events WHERE kind IN "
+                "(SELECT value FROM json_each(?)) ORDER BY at DESC, id DESC LIMIT ?",
+                (json.dumps(kinds), limit),
             ).fetchall()
             rows = db.execute(
-                _SELECT_ROWS + "ORDER BY updated_at DESC, id LIMIT ?", (limit,)
+                _SELECT_ROWS + _WITH_STATUS + "ORDER BY updated_at DESC, id LIMIT ?",
+                (json.dumps(statuses), limit),
             ).fetchall()
         lines = []
         for (payload,) in events:

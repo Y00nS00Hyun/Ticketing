@@ -30,6 +30,8 @@ class AlertKind(StrEnum):
     OPENED = "opened"
     ACTION = "action"
     PROBLEM = "problem"
+    AVAILABLE = "available"
+    """감시하던 회차를 예약할 수 있게 됐다."""
 
 
 @dataclass(frozen=True, slots=True)

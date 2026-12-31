@@ -160,8 +160,9 @@ QComboBox QAbstractItemView {{ background: {SURFACE}; border: 1px solid {LINE}; 
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ border: 0; width: 20px; background: transparent; }}
 QAbstractSpinBox::up-arrow {{ image: url(icons:chevron-up.svg); width: 10px; height: 10px; }}
 QAbstractSpinBox::down-arrow {{ image: url(icons:chevron-down.svg); width: 10px; height: 10px; }}
-QDateEdit::drop-down {{ border: 0; width: 24px; }}
-QDateEdit::down-arrow {{ image: url(icons:chevron-down.svg); width: 12px; height: 12px; }}
+QDateTimeEdit[calendarPopup="true"]::drop-down {{ border: 0; width: 24px; }}
+QDateTimeEdit[calendarPopup="true"]::down-arrow {{ image: url(icons:chevron-down.svg);
+  width: 12px; height: 12px; }}
 
 QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid #8D9893; border-radius: 4px;
