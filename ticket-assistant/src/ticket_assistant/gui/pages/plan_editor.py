@@ -39,6 +39,7 @@ from ticket_assistant.gui.widgets import (
     date_edit,
     guard_wheel,
     label,
+    open_at,
     row,
     scrollable,
     set_role,
@@ -79,7 +80,7 @@ class PlanEditor(QDialog):
         self.saved: ReservationPlan | None = None
         self.start_requested = False
         self.setWindowTitle("예약 고치기" if plan else "예약 추가")
-        self.resize(920, 720)
+        open_at(self, 920, 720)
         today = context.now().date()
 
         # 조건 프리셋

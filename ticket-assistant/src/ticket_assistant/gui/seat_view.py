@@ -161,7 +161,8 @@ class SeatMapView(QGraphicsView):
         if self._pixmap.pixmap().isNull():
             painter = QPainter(self.viewport())
             painter.setPen(QColor(theme.MUTED))
-            painter.drawText(self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, _INTRO)
+            flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+            painter.drawText(self.viewport().rect(), flags, _INTRO)
 
     def show_image(self, image: np.ndarray) -> None:
         self._pixmap.setPixmap(QPixmap.fromImage(to_qimage(image)))

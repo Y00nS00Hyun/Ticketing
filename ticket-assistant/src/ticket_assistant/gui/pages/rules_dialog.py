@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from ticket_assistant.gui.context import AppContext
 from ticket_assistant.gui.text import clock_text, to_qtime, to_time
-from ticket_assistant.gui.widgets import Table, button, label, row
+from ticket_assistant.gui.widgets import Table, button, label, open_at, row
 from ticket_assistant.models import OpeningRule
 
 _UNKNOWN = -1
@@ -26,7 +26,7 @@ class RulesDialog(QDialog):
     def __init__(self, context: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("지점별 오픈 규칙")
-        self.resize(720, 560)
+        open_at(self, 720, 560)
         self._context = context
         self.table = Table(
             "지점별 오픈 규칙",

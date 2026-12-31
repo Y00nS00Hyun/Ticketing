@@ -36,7 +36,7 @@ def test_every_page_opens_from_the_list(desk):
 
 
 def test_nothing_is_cut_off_in_the_smallest_window(tmp_path, qapp):
-    """1920x1080 화면을 150%로 쓰면 창이 이만큼 작아진다. 이름과 폴더 경로가 길어도 넓어지지 않는다."""
+    """1920x1080 화면을 175%로 쓰면 창이 이만큼 작아진다. 이름과 폴더 경로가 길어도 넓어지지 않는다."""
     folder = tmp_path / "아주 긴 이름을 가진 폴더 안에 다시 들어 있는 또 다른 자료 폴더"
     with closing(Desk(folder)) as desk:
         desk.plan(product_name="아주 긴 이름의 겨울 오케스트라 갈라 콘서트 둘째 날 저녁 공연")

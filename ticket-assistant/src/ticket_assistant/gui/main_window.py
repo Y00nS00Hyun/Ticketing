@@ -56,7 +56,7 @@ from ticket_assistant.gui.pages.settings import SettingsPage
 from ticket_assistant.gui.pages.slots import SlotsPage
 from ticket_assistant.gui.pages.watch_dashboard import WatchPage
 from ticket_assistant.gui.text import alert_line
-from ticket_assistant.gui.widgets import button, guard_wheel, label, row, set_role
+from ticket_assistant.gui.widgets import button, guard_wheel, label, open_at, row, set_role
 from ticket_assistant.models import AlertMessage, ChannelId, ReservationPlan, WatchTask
 from ticket_assistant.services.clock import ClockWatch, SyncLevel, TimeSyncStatus
 from ticket_assistant.services.notification import SoundPlayer
@@ -165,9 +165,9 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle("Ticket Assistant")
-        self.resize(1240, 800)
-        # 1920x1080 화면을 150%로 쓰는 노트북에도 들어가는 크기다.
-        self.setMinimumSize(1040, 640)
+        # 1920x1080 화면을 175%로 쓰는 노트북에도 들어가는 크기다.
+        self.setMinimumSize(1040, 560)
+        open_at(self, 1240, 800)
         self.context = AppContext(engine, repository, paths, settings)
         self._sounds = sounds or SoundPlayer(paths.sounds)
         self._quitting = False
