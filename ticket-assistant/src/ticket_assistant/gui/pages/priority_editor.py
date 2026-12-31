@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QDateTimeEdit,
     QDialog,
     QGridLayout,
+    QMessageBox,
     QSpinBox,
     QTimeEdit,
     QVBoxLayout,
@@ -35,8 +36,10 @@ from ticket_assistant.gui.widgets import (
     date_edit,
     guard_wheel,
     label,
+    open_at,
     row,
     scrollable,
+    set_kind,
     set_role,
 )
 from ticket_assistant.models import (
@@ -55,12 +58,16 @@ MOST_DAYS = 31
 
 
 def describe(item: SlotPriority) -> str:
+    """지점과 테마는 길어서 잘릴 수 있고 서로 같을 때가 많다. 날짜와 시각을 앞에 적는다."""
     when = f"{days_text(item.dates)} {span_text(item.start, item.end)}"
-    return f"{item.product.title}   {when}"
+    return f"{when}   {item.product.title}"
 
 
 def _problem(error: ValidationError) -> str:
-    return error.errors()[0]["msg"].removeprefix("Value error, ")
+    first = error.errors()[0]
+    if first["type"] == "too_long":
+        return f"한 감시에는 {first['ctx']['max_length']}개까지만 넣을 수 있습니다."
+    return first["msg"].removeprefix("Value error, ")
 
 
 def _time_edit(name: str, time: dt.time) -> QTimeEdit:
@@ -75,6 +82,9 @@ class SlotPicker(QWidget):
 
     def __init__(self, today: dt.date) -> None:
         super().__init__()
+        self._today = today
+        self.touched = False
+        """사용자가 칸을 고치고 아직 목록에 넣지 않았는지."""
         self.product = QComboBox()
         self.product.setMinimumWidth(260)
         self.product.setAccessibleName("지점과 테마")
@@ -114,6 +124,18 @@ class SlotPicker(QWidget):
         self.last.setMinimumDate(self.first.date())
         for box in self.weekdays:
             box.setChecked(True)
+        for changed in (
+            self.product.activated,
+            self.first.dateChanged,
+            self.last.dateChanged,
+            self.start.timeChanged,
+            self.end.timeChanged,
+            *(box.toggled for box in (self.several, self.ranged, *self.weekdays)),
+        ):
+            changed.connect(self._touch)
+
+    def _touch(self, *_: object) -> None:
+        self.touched = True
 
     # 지점과 테마 ----------------------------------------------------------------
 
@@ -164,16 +186,20 @@ class SlotPicker(QWidget):
     def show_item(self, item: SlotPriority) -> None:
         self._choose_product(item.product)
         first, last = item.dates[0], item.dates[-1]
+        self.first.setMinimumDate(to_qdate(min(first, self._today)))
         self.first.setDate(to_qdate(first))
         self.several.setChecked(first != last)
         self.last.setDate(to_qdate(last))
-        there = {day.weekday() for day in item.dates}
+        # 기간이 짧아 들지 못한 요일까지 끄면, 기간을 늘려도 그 요일이 빠진다.
+        span = [first + dt.timedelta(days=n) for n in range((last - first).days + 1)]
+        left_out = {day.weekday() for day in span if day not in item.dates}
         for weekday, box in enumerate(self.weekdays):
-            box.setChecked(first == last or weekday in there)
+            box.setChecked(weekday not in left_out)
         self.start.setTime(to_qtime(item.start))
         self.ranged.setChecked(item.end is not None)
         if item.end is not None:
             self.end.setTime(to_qtime(item.end))
+        self.touched = False
 
 
 class MomentPicker(QWidget):
@@ -212,7 +238,7 @@ class WatchEditor(QDialog):
         self.start_requested = False
         known = task is not None and context.watch(task.id) is not None
         self.setWindowTitle("취소표 감시 고치기" if known else "취소표 감시 추가")
-        self.resize(860, 720)
+        open_at(self, 860, 720)
         now = context.now()
 
         self._sites = context.watch_sites()
@@ -368,10 +394,11 @@ class WatchEditor(QDialog):
             self._show_error("이미 목록에 있습니다.")
             return None
         self._error.hide()
+        self.picker.touched = False
         return item
 
     def _show_chosen(self) -> None:
-        if (index := self.order.view.currentRow()) >= 0:
+        if (index := self.order.chosen) >= 0:
             self.picker.show_item(self.order.values[index])
 
     # 저장 --------------------------------------------------------------------
@@ -406,7 +433,49 @@ class WatchEditor(QDialog):
         self._error.setText(message)
         self._error.show()
 
+    def _settle(self) -> bool:
+        """적어 두고 목록에 넣지 않은 회차를 어떻게 할지 묻는다. 저장을 그만두면 False.
+
+        말없이 버리면, 사용자는 고친 줄 알고 엉뚱한 회차를 감시하게 된다.
+        """
+        wishes = self.order.values
+        if not self.picker.touched or not wishes:
+            return True
+        try:
+            typed = self.picker.item()
+            about = describe(typed)
+        except ValueError as error:
+            typed, about = None, str(error)
+        if typed in wishes:
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle("목록에 넣지 않은 회차")
+        box.setText("칸에 적은 회차가 우선순위 목록에 없습니다.")
+        box.setInformativeText(about)
+        role = QMessageBox.ButtonRole
+        replace = add = None
+        if typed is not None:
+            if self.order.chosen >= 0:
+                replace = box.addButton("고른 항목 바꾸기", role.AcceptRole)
+            add = box.addButton("추가", role.AcceptRole)
+        box.addButton("넣지 않고 저장", role.DestructiveRole)
+        cancel = box.addButton("취소", role.RejectRole)
+        usual = replace or add or cancel
+        set_kind(usual, "primary")
+        box.setDefaultButton(usual)
+        box.exec()
+        pressed = box.clickedButton()
+        if pressed in (None, cancel):
+            return False
+        if pressed is replace:
+            self.order.replace()
+        elif pressed is add:
+            self.order.add()
+        return True
+
     def _save(self, start: bool = False) -> None:
+        if not self._settle():
+            return
         task = self._build()
         if task is None:
             return

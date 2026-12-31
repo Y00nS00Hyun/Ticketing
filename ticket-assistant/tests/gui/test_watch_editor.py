@@ -3,10 +3,10 @@
 import datetime as dt
 
 import pytest
-from PySide6.QtCore import QModelIndex
+from PySide6.QtCore import QItemSelectionModel, QModelIndex
 
 from mock_server.scenario import Fault
-from tests.gui.desk import TOMORROW, click, in_dialog, wish
+from tests.gui.desk import TOMORROW, buttons, click, in_dialog, wish
 from ticket_assistant.gui.pages.priority_editor import WatchEditor
 from ticket_assistant.gui.text import short_day, to_qdate, to_qtime
 from ticket_assistant.models import KST, ChannelId, MatchMode
@@ -47,7 +47,16 @@ def listed(editor: WatchEditor) -> list[str]:
 
 
 def line(rank: int, time: str) -> str:
-    return f"{rank}순위   {LAB}   {short_day(TOMORROW)} {time}"
+    return f"{rank}순위   {wanted(time)}"
+
+
+def wanted(time: str) -> str:
+    return f"{short_day(TOMORROW)} {time}   {LAB}"
+
+
+def write(editor: WatchEditor, start: str) -> None:
+    """시각만 고쳐 적고 아무 단추도 누르지 않는다."""
+    editor.picker.start.setTime(to_qtime(dt.time.fromisoformat(start)))
 
 
 def test_rooms_come_from_the_site(open_editor):
@@ -107,6 +116,103 @@ def test_chosen_wish_is_shown_and_can_be_replaced(open_editor):
     assert editor.picker.ranged.isChecked()
     put(editor, "18:00", "20:30", press="고른 항목 바꾸기")
     assert listed(editor) == [line(1, "19:00"), line(2, "18:00~20:30")]
+
+
+def test_moving_a_wish_keeps_what_was_typed(open_editor):
+    """줄을 옮기는 사이 옆줄이 잠깐 골라져, 고쳐 적던 시각이 그 줄의 것으로 바뀌었다."""
+    editor = open_editor()
+    for time in ("19:00", "20:30", "17:30"):
+        put(editor, time)
+    editor.order.view.setCurrentRow(2)
+    write(editor, "18:00")
+    click(editor, "위로")
+    click(editor, "위로")
+    click(editor, "아래로")
+    assert listed(editor) == [line(1, "19:00"), line(2, "17:30"), line(3, "20:30")]
+    click(editor, "고른 항목 바꾸기")
+    assert listed(editor) == [line(1, "19:00"), line(2, "18:00"), line(3, "20:30")]
+
+
+def test_only_a_chosen_wish_is_taken_out(open_editor):
+    """Tab으로 목록에 들어오기만 해도 첫 줄이 '지금 줄'이 되는데, 고른 것처럼 보이지는 않는다."""
+    editor = open_editor()
+    put(editor, "19:00")
+    put(editor, "20:30")
+    editor.order.view.setCurrentRow(0, QItemSelectionModel.SelectionFlag.NoUpdate)
+    click(editor, "빼기")
+    assert listed(editor) == [line(1, "19:00"), line(2, "20:30")]
+
+
+@pytest.mark.parametrize(
+    ("answer", "saved"),
+    [
+        ("고른 항목 바꾸기", ["18:30", "20:30"]),
+        ("추가", ["19:00", "20:30", "18:30"]),
+        ("넣지 않고 저장", ["19:00", "20:30"]),
+        ("취소", None),
+    ],
+)
+def test_wish_left_in_the_fields_is_asked_about(open_editor, answer, saved):
+    """칸만 고치고 저장하면, 고친 줄 알고 엉뚱한 회차를 감시하게 된다."""
+    editor = open_editor()
+    put(editor, "19:00")
+    put(editor, "20:30")
+    editor.order.view.setCurrentRow(0)
+    write(editor, "18:30")
+    asked = []
+    in_dialog(lambda box: (asked.append(box.informativeText()), click(box, answer)))
+    click(editor, "저장")
+    assert asked == [wanted("18:30")]
+    if saved is None:
+        assert editor.saved is None
+        assert editor.isVisible()
+    else:
+        items = editor.saved.preference.priorities
+        assert [f"{item.start:%H:%M}" for item in items] == saved
+
+
+def test_impossible_wish_left_in_the_fields_is_explained(open_editor):
+    editor = open_editor()
+    put(editor, "19:00")
+    write(editor, "21:30")
+    editor.picker.ranged.setChecked(True)
+    seen = []
+    in_dialog(lambda box: (seen.extend((box.informativeText(), *buttons(box))), box.reject()))
+    click(editor, "저장")
+    assert "끝이 시작보다 빠릅니다" in seen[0]
+    assert set(seen[1:]) == {"넣지 않고 저장", "취소"}, "넣을 수 없는 값을 넣자고 한다"
+    assert editor.saved is None
+
+
+def test_longer_period_gets_the_days_it_did_not_have(open_editor):
+    """이틀짜리 항목을 고르면 나머지 요일이 꺼져, 기간을 늘려도 그 요일은 빠졌다."""
+    editor = open_editor()
+    put(editor, "19:00")
+    [item] = editor.order.values
+    two = item.model_copy(update={"dates": (TOMORROW, TOMORROW + dt.timedelta(days=1))})
+    editor.picker.show_item(two)
+    assert editor.picker.item() == two
+    editor.picker.last.setDate(to_qdate(TOMORROW + dt.timedelta(days=9)))
+    assert len(editor.picker.item().dates) == 10
+
+
+def test_past_wish_is_shown_with_its_own_date(open_editor):
+    editor = open_editor()
+    put(editor, "19:00")
+    [item] = editor.order.values
+    old = item.model_copy(update={"dates": (TOMORROW - dt.timedelta(days=5),)})
+    editor.picker.show_item(old)
+    assert editor.picker.item() == old
+
+
+def test_too_many_wishes_are_explained_in_korean(open_editor):
+    editor = open_editor()
+    put(editor, "19:00")
+    [item] = editor.order.values
+    many = [item.model_copy(update={"start": dt.time(9 + n // 60, n % 60)}) for n in range(51)]
+    editor.order.set_values(many)
+    click(editor, "저장")
+    assert editor._error.text() == "한 감시에는 50개까지만 넣을 수 있습니다."
 
 
 def test_several_days_follow_the_weekdays(open_editor):
@@ -176,5 +282,6 @@ def test_editing_keeps_what_the_user_did_not_touch(open_editor, site):
         ends_at=noon + dt.timedelta(hours=5),
     )
     editor = open_editor(task)
+    editor.order.view.setCurrentRow(1)  # 들여다보기만 한 것은 고친 것이 아니다.
     click(editor, "저장")
     assert editor.saved == task
