@@ -1,8 +1,9 @@
 import asyncio
 import datetime as dt
+import time
 
 from tests.support import NOON, FakeClock
-from ticket_assistant.services.clock import SystemClock
+from ticket_assistant.services.clock import ClockWatch
 from ticket_assistant.services.scheduler import OpeningTimer, format_lead, format_remaining
 
 
@@ -19,20 +20,12 @@ async def test_alerts_fire_once_each_in_order_and_wait_ends_on_time():
     assert clock.now() == NOON
 
 
-def test_setting_the_pc_clock_does_not_move_a_measured_time(monkeypatch):
-    """앱이 알려 준 오차를 보고 사용자가 PC 시계를 맞춰도, 그 오차를 또 더하지 않는다."""
-    measured, unknown = SystemClock(), SystemClock()
-    measured.offset_seconds = -9.0
-    before = measured.now()
-
-    class Moved(dt.datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return super().now(tz) - dt.timedelta(seconds=9)
-
-    monkeypatch.setattr(dt, "datetime", Moved)
-    assert abs((measured.now() - before).total_seconds()) < 3
-    assert abs((unknown.now() - before).total_seconds()) < 3, "재지 못했으면 PC 시계를 따른다"
+def test_jump_of_the_pc_clock_is_told_once(monkeypatch):
+    watch, real = ClockWatch(), time.time
+    assert not watch.moved()
+    monkeypatch.setattr(time, "time", lambda: real() - 15.7)
+    assert watch.moved()
+    assert not watch.moved()
 
 
 async def test_alerts_already_missed_at_start_are_skipped():

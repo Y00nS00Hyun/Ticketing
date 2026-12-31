@@ -41,30 +41,35 @@ async def nap(clock: Clock, seconds: float, interrupt: Coroutine[Any, Any, objec
 
 
 class SystemClock:
-    """PC 시계에 측정한 오차를 더한 시각. 시스템 시계 자체는 바꾸지 않는다.
-
-    오차를 재고 나면 그때부터 흐른 시간으로 센다. 그사이 PC 시계를 맞춰도 오차를 두 번 더하지 않는다.
-    """
+    """PC 시계에 측정한 오차를 더한 시각. 시스템 시계 자체는 바꾸지 않는다."""
 
     def __init__(self) -> None:
         self.offset_seconds = 0.0
 
-    @property
-    def offset_seconds(self) -> float:
-        return self._offset
-
-    @offset_seconds.setter
-    def offset_seconds(self, seconds: float) -> None:
-        self._offset = seconds
-        self._start = time.time() + seconds - time.perf_counter()
-
     def now(self) -> dt.datetime:
-        if not self._offset:
-            return dt.datetime.now(KST)
-        return dt.datetime.fromtimestamp(self._start + time.perf_counter(), KST)
+        return dt.datetime.now(KST) + dt.timedelta(seconds=self.offset_seconds)
 
     async def sleep(self, seconds: float) -> None:
         await asyncio.sleep(max(0.0, seconds))
+
+
+class ClockWatch:
+    """PC 시계가 갑자기 바뀌었는지 본다. 바뀌면 전에 잰 오차가 맞지 않는다.
+
+    사용자나 Windows가 시계를 맞출 때, 그리고 절전에서 깨어날 때 몇 초에서 몇십 초까지 바뀐다.
+    perf_counter는 깨어 있는 동안에는 정확하지만, 깨어날 때 함께 어긋나서 시각으로 쓸 수는 없다.
+    """
+
+    def __init__(self) -> None:
+        self._gap = time.time() - time.perf_counter()
+
+    def moved(self) -> bool:
+        """지난번에 물은 뒤로 바뀌었는지. 한 번 알린 변화는 다시 알리지 않는다."""
+        gap = time.time() - time.perf_counter()
+        if abs(gap - self._gap) < 0.5:
+            return False
+        self._gap = gap
+        return True
 
 
 class SyncLevel(StrEnum):
