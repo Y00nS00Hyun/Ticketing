@@ -102,8 +102,8 @@ class WatchPage(Page):
         self.add_button = button("감시 추가", lambda: context.edit_watch.emit(None), "primary")
         super().__init__(
             "취소표 감시",
-            "정한 간격으로 회차를 조회해, 매진된 회차가 풀리면 우선순위에 따라 알립니다. "
-            "예약은 브라우저에서 직접 합니다.",
+            "매진된 회차가 풀리면 우선순위에 따라 알립니다. 예약은 브라우저에서 직접 합니다. "
+            "앱을 끄거나 PC가 절전에 들어간 동안에는 확인하지 못합니다.",
             self.add_button,
         )
         self._context = context
