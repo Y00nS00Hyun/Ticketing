@@ -24,7 +24,13 @@ from PySide6.QtWidgets import (
 
 from ticket_assistant.config.paths import AppPaths
 from ticket_assistant.config.settings import AppSettings
-from ticket_assistant.core.events import AlertKind, AlertRaised, Event, StateChanged
+from ticket_assistant.core.events import (
+    AlertKind,
+    AlertRaised,
+    Event,
+    FileDownloaded,
+    StateChanged,
+)
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.engine import Engine
 from ticket_assistant.gui import theme
@@ -279,7 +285,9 @@ class MainWindow(QMainWindow):
 
     def edit_plan(self, plan: ReservationPlan | None) -> None:
         editor = PlanEditor(self.context, plan, self)
-        if editor.exec() and editor.saved is not None:
+        editor.exec()
+        editor.deleteLater()  # 지우지 않으면 버튼에 연결된 함수가 붙들어 앱을 끌 때까지 남는다
+        if editor.saved is not None:
             self.context.save_plan(editor.saved)
             self.dashboard.select(editor.saved.id)
             if editor.start_requested:
@@ -323,17 +331,33 @@ class MainWindow(QMainWindow):
                 self.notice.hide()
             if event.transition.target is State.INITIALIZING:
                 self._check_sound(event.plan_id)
-        if not isinstance(event, AlertRaised):
-            return
-        self.notice.show_message(
-            _ALERT_NOTICE[event.kind], f"{event.title} — {event.message}", event.plan_id
-        )
-        if event.sound:
-            self._sounds.play(event.kind)
-        if event.desktop:
-            if self.tray is not None:
-                self.tray.showMessage(event.title, event.message, theme.app_icon(), 10_000)
-            QApplication.alert(self)
+        elif isinstance(event, FileDownloaded):
+            self._tell_download(event)
+        elif isinstance(event, AlertRaised):
+            self.notice.show_message(
+                _ALERT_NOTICE[event.kind], f"{event.title} — {event.message}", event.plan_id
+            )
+            if event.sound:
+                self._sounds.play(event.kind)
+            if event.desktop:
+                self._toast(event.title, event.message)
+
+    def _toast(self, title: str, message: str) -> None:
+        if self.tray is not None:
+            self.tray.showMessage(title, message, theme.app_icon(), 10_000)
+        QApplication.alert(self)
+
+    def _tell_download(self, event: FileDownloaded) -> None:
+        if event.path is not None:
+            kind, title, message = "info", "받은 파일을 저장했습니다", str(event.path)
+        else:
+            kind, title, message = (
+                "danger",
+                f"'{event.name}' 파일을 저장하지 못했습니다",
+                "다 받기 전에 브라우저가 닫혔거나 다운로드 폴더에 쓸 수 없습니다. 다시 받아 주세요.",
+            )
+        self.notice.show_message(kind, f"{title} — {message}")
+        self._toast(title, message)
 
     def _check_sound(self, plan_id: str) -> None:
         """기다리기 시작할 때 알림음이 날 수 있는지 미리 알려 준다."""

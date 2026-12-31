@@ -218,4 +218,6 @@ class SchedulePage(Page):
             self._context.delete_plan(plan.id)
 
     def _open_rules(self) -> None:
-        RulesDialog(self._context, self).exec()
+        dialog = RulesDialog(self._context, self)
+        dialog.exec()
+        dialog.deleteLater()

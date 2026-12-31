@@ -21,6 +21,7 @@ from playwright.async_api import (
     Browser,
     BrowserContext,
     Dialog,
+    Download,
     Page,
     Playwright,
     Response,
@@ -31,7 +32,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ticket_assistant.config.settings import BrowserKind
 from ticket_assistant.core.errors import BrowserUnavailableError, NavigationFailedError
-from ticket_assistant.core.events import BrowserStatusChanged, EventBus, TabInfo
+from ticket_assistant.core.events import BrowserStatusChanged, EventBus, FileDownloaded, TabInfo
 from ticket_assistant.core.redaction import redact_url
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,8 @@ class BrowserOptions:
     headless: bool = False
     profile_dir: Path | None = None
     """지정하면 로그인 쿠키가 이 폴더에 남는다."""
+    downloads_dir: Path | None = None
+    """받은 파일을 둘 폴더. 지정하지 않으면 브라우저를 닫을 때 없어진다."""
 
     def __post_init__(self) -> None:
         # 창 없는 모드는 쿠키를 암호화하지 않고 저장하는 것을 확인했다.
@@ -83,6 +86,30 @@ def _keep_open(_: Dialog) -> None:
 
     리스너가 하나도 없으면 Playwright가 모든 확인창을 자동으로 '취소'한다.
     """
+
+
+def _claim_name(folder: Path, name: str) -> Path:
+    """빈 파일을 만들어 이름을 맡아 둔다. 같은 이름이 있으면 브라우저처럼 번호를 붙인다."""
+    folder.mkdir(parents=True, exist_ok=True)
+    stem, extension = os.path.splitext(name)
+    target, number = folder / name, 0
+    while True:
+        try:
+            target.touch(exist_ok=False)
+            return target
+        except FileExistsError:
+            number += 1
+            target = folder / f"{stem} ({number}){extension}"
+
+
+async def _save(download: Download, folder: Path) -> Path:
+    target = await asyncio.to_thread(_claim_name, folder, Path(download.suggested_filename).name)
+    try:
+        await download.save_as(target)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return target
 
 
 def _retry_after(response: Response) -> float | None:
@@ -208,6 +235,7 @@ class BrowserManager:
             raise BrowserUnavailableError(self._launch_problem(error)) from error
         context.on("dialog", _keep_open)
         context.on("page", self._track_unassigned)
+        context.on("download", self._keep_download)
         return context
 
     def _launch_problem(self, error: PlaywrightError) -> str:
@@ -309,6 +337,20 @@ class BrowserManager:
         """사용자가 직접 연 탭도 상태 화면에 보이도록 갱신만 한다."""
         page.on("close", lambda _: self._refresh_status())
         page.on("domcontentloaded", lambda _: self._refresh_status())
+
+    async def _keep_download(self, download: Download) -> None:
+        """받은 파일을 다운로드 폴더에 남긴다. 그냥 두면 Playwright가 브라우저를 닫을 때 지운다."""
+        folder = self._options.downloads_dir
+        path = None
+        try:
+            # 취소했거나 연결이 끊긴 것은 브라우저가 이미 보여 준다.
+            if folder is None or await download.failure() == "canceled":
+                return
+            path = await _save(download, folder)
+            logger.info("받은 파일을 다운로드 폴더에 저장했습니다.")
+        except (PlaywrightError, OSError) as error:
+            logger.warning("받은 파일을 저장하지 못했습니다: %s", error)
+        self._bus.publish(FileDownloaded(download.suggested_filename, path))
 
     # 상태 -----------------------------------------------------------------
 

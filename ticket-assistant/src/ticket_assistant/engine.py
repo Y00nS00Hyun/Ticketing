@@ -11,6 +11,7 @@ import threading
 import webbrowser
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Any
 
 from ticket_assistant.adapters.registry import ProviderRegistry, default_registry
@@ -37,6 +38,7 @@ class Engine:
         headless: bool = False,
         time_sync: TimeSyncService | None = None,
         open_external: Callable[[str], bool] = webbrowser.open,
+        downloads: Path | None = None,
         session_overrides: dict | None = None,
     ) -> None:
         self.bus = EventBus()
@@ -48,6 +50,7 @@ class Engine:
         self._headless = headless
         self._time_sync = time_sync or TimeSyncService()
         self._open_external = open_external
+        self._downloads = downloads or paths.root / "downloads"
         self._overrides = session_overrides
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ready: Future[None] = Future()
@@ -61,6 +64,7 @@ class Engine:
             kind=settings.browser,
             headless=self._headless,
             profile_dir=self._paths.browser_profile if keep else None,
+            downloads_dir=self._downloads,
         )
 
     def start(self) -> None:

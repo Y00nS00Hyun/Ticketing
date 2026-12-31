@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 from ticket_assistant.core.state_machine import State, Transition
@@ -108,6 +109,15 @@ class BrowserStatusChanged(Event):
     running: bool
     message: str = ""
     tabs: tuple[TabInfo, ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True, slots=True)
+class FileDownloaded(Event):
+    """사용자가 앱이 연 브라우저에서 파일을 받았다."""
+
+    name: str
+    path: Path | None
+    """저장한 곳. 저장하지 못했으면 None."""
 
 
 class EventBus:

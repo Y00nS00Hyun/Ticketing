@@ -6,10 +6,11 @@ import time
 import pytest
 
 from tests.processes import SLOW_EXIT, is_running
-from tests.support import make_plan, until
+from tests.support import Recorder, make_plan, until
 from ticket_assistant.config.paths import AppPaths
 from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.errors import BrowserUnavailableError
+from ticket_assistant.core.events import FileDownloaded
 from ticket_assistant.engine import Engine
 from ticket_assistant.services.clock import SyncLevel, TimeSyncStatus
 from ticket_assistant.services.repository import Repository
@@ -73,6 +74,25 @@ def test_browser_can_be_restarted_but_not_during_a_plan(engine):
     with pytest.raises(BrowserUnavailableError, match="진행 중인 예약"):
         engine.submit(engine.close_browser()).result(5)
     engine.call(engine.orchestrator.emergency_stop).result(5)
+
+
+def test_downloaded_files_outlive_the_browser(engine, tmp_path):
+    """Playwright는 받은 파일을 브라우저와 함께 지운다. 예매 확인서가 사라지면 안 된다."""
+    seen = Recorder(engine.bus)
+    page = "data:text/html;charset=utf-8,<a download='예매 확인.txt' href='data:text/plain,{0}'>받기</a>"
+
+    async def download(plan_id: str) -> None:
+        await engine.browser.open(plan_id, page.format(plan_id))
+        await engine.browser.tabs(plan_id).main.click("a")
+        await until(lambda: len(seen.of(FileDownloaded)) == ord(plan_id) - ord("a") + 1)
+
+    for plan_id in "ab":
+        engine.submit(download(plan_id)).result(60)
+    engine.submit(engine.close_browser()).result(60)
+    saved = [event.path for event in seen.of(FileDownloaded)]
+    folder = tmp_path / "downloads"
+    assert saved == [folder / "예매 확인.txt", folder / "예매 확인 (1).txt"]
+    assert [path.read_text(encoding="utf-8") for path in saved] == ["a", "b"]
 
 
 @pytest.fixture
