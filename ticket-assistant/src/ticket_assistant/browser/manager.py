@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import shutil
@@ -54,6 +55,11 @@ _INTERRUPTED = ("net::ERR_ABORTED", "interrupted by another navigation")
 # 다시 여는 일은 간격과 횟수를 정해 둔 앱이 맡는다. 끄지 않으면 Chromium도 실패한 화면을 스스로
 # 다시 불러, 그렇게 들어간 화면을 앱이 또 열어 밀어낼 수 있다.
 _NO_AUTO_RELOAD = "--disable-auto-reload"
+# 화면의 내용은 읽지 않고, 브라우저가 적어 둔 받은 경로만 본다.
+_IS_OLD_COPY = """() => {
+  const [entry] = performance.getEntriesByType('navigation');
+  return entry?.deliveryType === 'cache' && entry.transferSize === 0;
+}"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +139,12 @@ class SessionTabs:
     pages: list[Page] = field(default_factory=list)
     watch: TabWatch | None = None
 
+    def watch_again(self, page: Page) -> TabWatch:
+        if self.watch is not None:
+            self.watch.stop()
+        self.watch = TabWatch(page)
+        return self.watch
+
     @property
     def main(self) -> Page | None:
         return next((page for page in self.pages if not page.is_closed()), None)
@@ -171,6 +183,14 @@ async def _save(download: Download, folder: Path) -> Path:
         target.unlink(missing_ok=True)
         raise
     return target
+
+
+async def _is_old_copy(page: Page) -> bool:
+    """사이트에 묻지 않고, 브라우저에 남아 있던 화면을 보여 준 것인지."""
+    # 확인창이 떠 있는 화면은 답하지 않는다. 그때는 묻고 받은 것으로 본다.
+    with contextlib.suppress(PlaywrightError, TimeoutError):
+        return await asyncio.wait_for(page.evaluate(_IS_OLD_COPY), 1)
+    return False
 
 
 def _retry_after(response: Response) -> float | None:
@@ -353,13 +373,15 @@ class BrowserManager:
         """예약의 기본 탭에서 주소를 한 번 연다."""
         page = await self.prepare(plan_id)
         context, tabs = self._context, self.tabs(plan_id)
-        if tabs.watch is not None:
-            tabs.watch.stop()
-        tabs.watch = watch = TabWatch(page)
+        watch = tabs.watch_again(page)
         try:
             await page.bring_to_front()
             # 답이 온 것까지만 확인한다. 딸린 파일이 늦다고 다시 열면 이미 뜬 대기 번호를 잃는다.
             response = await page.goto(url, wait_until="commit", timeout=timeout_ms)
+            if await _is_old_copy(page):
+                # 로그인할 때 받아 둔 화면이다. 새로고침해야 사이트에 지금 화면을 묻는다.
+                watch = tabs.watch_again(page)
+                response = await page.reload(wait_until="commit", timeout=timeout_ms)
         except PlaywrightTimeout as error:
             watch.given_up = True
             raise NavigationFailedError("응답이 늦어 페이지를 열지 못했습니다.") from error
