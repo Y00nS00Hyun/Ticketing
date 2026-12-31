@@ -18,6 +18,7 @@ from ticket_assistant.models import (
     AlertMessage,
     AvailabilityStatus,
     ChannelId,
+    MatchMode,
     SlotState,
     WatchStatus,
     WatchTask,
@@ -221,6 +222,24 @@ def test_toast_opens_what_it_told(lookout, qtbot):
     window._toast_action()
     qtbot.wait(100)
     assert lookout.opened == [page], "다른 알림을 눌렀는데 취소표의 예약 페이지가 열렸다"
+
+
+def test_open_slot_is_ready_to_be_booked(lookout, site, qtbot):
+    """1순위를 골라 둔 채 2순위가 열리면 엉뚱한 회차의 예약 페이지를 열게 된다."""
+    page = lookout.window.watch
+    lookout.window.go_to("watch")
+    begin(lookout, qtbot, wish(site, "19:00", "20:30", "17:30", mode=MatchMode.ALL_AVAILABLE))
+
+    def picked() -> str:
+        return rows(page.slots)[page.slots.currentRow()][3]
+
+    assert picked() == "19:00"
+    cancel(site, "20:30")
+    qtbot.waitUntil(lambda: picked() == "20:30")
+    page.slots.selectRow(2)
+    cancel(site, "19:00")
+    qtbot.waitUntil(lambda: rows(page.slots)[0][4] == "예약 가능")
+    assert picked() == "17:30", "사용자가 고른 회차가 저절로 바뀌었다"
 
 
 def test_problem_alert_leads_to_the_watch_page(lookout, qtbot):

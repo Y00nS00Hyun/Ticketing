@@ -109,6 +109,8 @@ class WatchPage(Page):
         self._context = context
         self._wanted = ""
         """목록에 나타나면 고를 작업의 id"""
+        self._proposed = ""
+        """사용자가 고르기 전에 대신 골라 둔 회차"""
 
         self._nowhere = Card("지금 감시할 수 있는 예약처가 없습니다")
         self._nowhere.body.addWidget(
@@ -290,8 +292,10 @@ class WatchPage(Page):
                 past = slot.key.starts_at <= now
                 cell.setBackground(QColor(theme.PRIMARY_SOFT if opened[r] else theme.SURFACE))
                 cell.setForeground(QColor(theme.MUTED if past else theme.INK))
-        if slots and not self.slots.chosen_key():
-            self.slots.selectRow(opened.index(True) if any(opened) else 0)
+        if slots and self.slots.chosen_key() in ("", self._proposed):
+            best = opened.index(True) if any(opened) else 0
+            self._proposed = str(slots[best].key)
+            self.slots.selectRow(best)
 
     @staticmethod
     def _is_open(slot: WatchSlot, now: dt.datetime) -> bool:
