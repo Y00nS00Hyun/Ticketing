@@ -21,6 +21,7 @@ from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.errors import BrowserUnavailableError
 from ticket_assistant.core.events import EventBus
 from ticket_assistant.core.orchestrator import Orchestrator
+from ticket_assistant.services.availability_watcher import AvailabilityWatcher
 from ticket_assistant.services.clock import SystemClock, TimeSyncService, TimeSyncStatus
 from ticket_assistant.services.repository import Repository
 
@@ -40,6 +41,7 @@ class Engine:
         open_external: Callable[[str], bool] = webbrowser.open,
         downloads: Path | None = None,
         session_overrides: dict | None = None,
+        watch_overrides: dict | None = None,
     ) -> None:
         self.bus = EventBus()
         self.clock = SystemClock()
@@ -52,11 +54,13 @@ class Engine:
         self._open_external = open_external
         self._downloads = downloads or paths.root / "downloads"
         self._overrides = session_overrides
+        self._watch_overrides = watch_overrides or {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ready: Future[None] = Future()
         self._thread = threading.Thread(target=self._run, name="engine", daemon=True)
         self.browser: BrowserManager
         self.orchestrator: Orchestrator
+        self.watcher: AvailabilityWatcher
 
     def _browser_options(self, settings: AppSettings) -> BrowserOptions:
         keep = settings.keep_login and not self._headless
@@ -94,9 +98,20 @@ class Engine:
             self._open_external,
             self._overrides,
         )
+        self.watcher = AvailabilityWatcher(
+            self.registry,
+            self._repository,
+            self.clock,
+            self.bus,
+            self._settings,
+            self._open_external,
+            **self._watch_overrides,
+        )
+        self.watcher.launch()
         self._ready.set_result(None)
         await self._forget_login()
         await self._stop.wait()
+        await self.watcher.shutdown()
         await self.orchestrator.shutdown()
         await self._forget_login()
 
@@ -123,11 +138,17 @@ class Engine:
         async def apply() -> None:
             self.browser.configure(self._browser_options(settings))
             self.orchestrator.update_settings(settings)
+            self.watcher.update_settings(settings)
             if not settings.use_time_correction:
                 self.clock.offset_seconds = 0.0
             await self._forget_login()
 
         self.submit(apply())
+
+    def emergency_stop(self) -> tuple[int, int]:
+        """예약과 감시를 모두 멈춘다. 멈춘 (예약, 감시)의 수를 돌려준다. 엔진 스레드에서 부른다."""
+        plans = self.orchestrator.emergency_stop()
+        return plans, self.watcher.pause_all("긴급 중단을 눌렀습니다.")
 
     async def check_time(self) -> TimeSyncStatus:
         status = await self._time_sync.measure()

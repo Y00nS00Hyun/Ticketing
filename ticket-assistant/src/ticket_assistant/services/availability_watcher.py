@@ -145,6 +145,26 @@ def compare(
     return states, tuple(changes)
 
 
+def refusal(registry: ProviderRegistry, settings: AppSettings, provider: str, site_url: str) -> str:
+    """감시하면 안 되는 까닭. 해도 되면 빈 글."""
+    if provider not in registry:
+        return "이 앱이 지원하지 않는 예약처입니다."
+    adapter, capability = registry.get(provider), Capability.WATCH_AVAILABILITY
+    if not adapter.policy.can_toggle(capability):
+        return (
+            f"{adapter.display_name}은(는) 프로그램으로 되풀이해 조회해도 된다는 근거가 없어 "
+            "감시할 수 없습니다."
+        )
+    chosen = settings.provider(provider)
+    if not chosen.enabled:
+        return f"{adapter.display_name}은(는) 설정에서 꺼져 있습니다."
+    if not adapter.policy.is_enabled(capability, chosen.capabilities):
+        return f"{adapter.display_name}의 '{capability.label}' 기능이 꺼져 있습니다."
+    if adapter.availability_source(site_url) is None:
+        return f"{adapter.display_name}의 회차를 조회할 수 없습니다."
+    return ""
+
+
 class AvailabilityWatcher:
     """감시 작업을 맡아 돌린다. 모든 메서드는 엔진 스레드의 asyncio 루프에서 불러야 한다."""
 
@@ -204,8 +224,11 @@ class AvailabilityWatcher:
         await self._dispatcher.shutdown()
         self._pool.shutdown(wait=False, cancel_futures=True)
 
-    def resume(self, keep: bool) -> None:
-        """저장된 작업을 읽어 이어 간다. 창이 뜬 뒤에 한 번 부른다. keep이 거짓이면 멈춰 둔다."""
+    def resume(self, keep: bool) -> tuple[WatchTask, ...]:
+        """저장된 작업을 읽고, 이어서 감시하는 것을 돌려준다. 창이 뜬 뒤에 한 번 부른다.
+
+        keep이 거짓이면 모두 멈춰 둔다.
+        """
         now = self._clock.now()
         tasks, unreadable = self._watches.tasks()
         kept: dict[str, WatchTask] = {}
@@ -230,6 +253,7 @@ class AvailabilityWatcher:
         self._tasks = kept | self._tasks
         self._keep(self._tasks.values())
         self._dispatcher.send(stopped)
+        return tuple(self._active())
 
     def update_settings(self, settings: AppSettings) -> None:
         self._settings = settings
@@ -297,6 +321,11 @@ class AvailabilityWatcher:
             self._scheduler.forget(site_url)
         self._scheduler.poke()
         self._announce([task])
+
+    def leave(self, site_url: str) -> None:
+        """그 주소의 작업을 모두 지운다. 연습 사이트를 닫기 전에 부른다."""
+        for task in self._on(site_url):
+            self.delete(task.id)
 
     def clear_history(self) -> int:
         """이력을 지운다. 다시 알리지 않으려고 남긴 알림 기록의 수를 돌려준다."""
@@ -703,22 +732,7 @@ class AvailabilityWatcher:
         return self._registry.get(provider).policy.is_enabled(capability, chosen)
 
     def _refusal(self, provider: str, site_url: str) -> str:
-        """감시하면 안 되는 까닭. 해도 되면 빈 글."""
-        if provider not in self._registry:
-            return "이 앱이 지원하지 않는 예약처입니다."
-        adapter, capability = self._registry.get(provider), Capability.WATCH_AVAILABILITY
-        if not adapter.policy.can_toggle(capability):
-            return (
-                f"{adapter.display_name}은(는) 프로그램으로 되풀이해 조회해도 된다는 근거가 없어 "
-                "감시할 수 없습니다."
-            )
-        if not self._settings.provider(provider).enabled:
-            return f"{adapter.display_name}은(는) 설정에서 꺼져 있습니다."
-        if not self._enabled(provider, capability):
-            return f"{adapter.display_name}의 '{capability.label}' 기능이 꺼져 있습니다."
-        if adapter.availability_source(site_url) is None:
-            return f"{adapter.display_name}의 회차를 조회할 수 없습니다."
-        return ""
+        return refusal(self._registry, self._settings, provider, site_url)
 
     def _channels_of(self, tasks: Iterable[WatchTask]) -> list[ChannelId]:
         """알릴 채널. 예약처의 '일정 알림'을 껐으면 앱 화면에만 알린다."""

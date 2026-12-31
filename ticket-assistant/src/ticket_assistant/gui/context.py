@@ -17,13 +17,25 @@ from ticket_assistant.core.events import (
     SessionFinished,
     SlotsUpdated,
     StateChanged,
+    WatchChanged,
 )
 from ticket_assistant.core.session import UserCommand, available_commands
 from ticket_assistant.core.state_machine import State
 from ticket_assistant.engine import Engine
 from ticket_assistant.gui.bridge import NO_FLAGS, EngineBridge, SessionFlags
-from ticket_assistant.models import ReservationPlan, SeatPreferences, SlotAvailability
+from ticket_assistant.models import (
+    ReservationPlan,
+    SeatPreferences,
+    SlotAvailability,
+    WatchStatus,
+    WatchTask,
+)
+from ticket_assistant.services.availability_watcher import refusal
 from ticket_assistant.services.repository import Repository
+from ticket_assistant.services.watch_report import WatchReport
+
+WATCH_REFRESH_MS = 150
+"""감시 사건이 몰려도 이만큼에 한 번만 다시 읽는다."""
 
 
 @dataclass(slots=True)
@@ -59,6 +71,11 @@ class AppContext(QObject):
     """좌석 선호를 볼 예약이 바뀌기 직전. 아직 저장하지 않은 변경은 이때 저장한다."""
     seat_target_changed = Signal()
     history_changed = Signal()
+    watches_changed = Signal()
+    watch_starting = Signal(object)
+    """사용자가 막 시작한 감시 작업"""
+    edit_watch = Signal(object)
+    """고칠 감시 작업. None이면 새 작업"""
     notice = Signal(str, str)
     """(info·attention·danger, 글)"""
     go_to = Signal(str)
@@ -86,6 +103,18 @@ class AppContext(QObject):
         self._announcer = QTimer(self)
         self._announcer.setSingleShot(True)
         self._announcer.timeout.connect(self._announce)
+        self.watches: tuple[WatchReport, ...] = ()
+        self.practice_sites: dict[str, str] = {}
+        """취소표 감시를 연습하려고 열어 둔 사이트. (예약처의 id → 주소)"""
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setSingleShot(True)
+        self._watch_timer.setInterval(WATCH_REFRESH_MS)
+        self._watch_timer.timeout.connect(self.refresh_watches)
+
+    def close(self) -> None:
+        for timer in (self._announcer, self._watch_timer):
+            timer.stop()
+        self.bridge.close()
 
     # 예약 -------------------------------------------------------------------
 
@@ -120,6 +149,41 @@ class AppContext(QObject):
     def start(self, plan: ReservationPlan) -> None:
         self._live[plan.id] = LiveStatus()
         self.bridge.start(plan)
+
+    # 취소표 감시 --------------------------------------------------------------
+
+    def watch(self, task_id: str) -> WatchReport | None:
+        return next((report for report in self.watches if report.task.id == task_id), None)
+
+    @property
+    def watching(self) -> int:
+        """감시 중인 작업의 수."""
+        return sum(report.task.status is WatchStatus.ACTIVE for report in self.watches)
+
+    def watch_sites(self) -> dict[str, str]:
+        """취소표를 감시할 수 있는 예약처. (id → 주소)"""
+        sites = {a.id: a.official_url for a in self.registry if a.official_url}
+        return {
+            provider: url
+            for provider, url in (sites | self.practice_sites).items()
+            if not refusal(self.registry, self.settings, provider, url)
+        }
+
+    def save_watch(self, task: WatchTask, start: bool = False) -> None:
+        if start:
+            self.watch_starting.emit(task)
+        self.bridge.save_watch(task, start)
+
+    def start_watch(self, task: WatchTask) -> None:
+        self.watch_starting.emit(task)
+        self.bridge.start_watch(task.id)
+
+    def refresh_watches(self) -> None:
+        self.bridge.watch_reports(self._show_watches)
+
+    def _show_watches(self, reports: tuple[WatchReport, ...]) -> None:
+        self.watches = reports
+        self.watches_changed.emit()
 
     # 설정 -------------------------------------------------------------------
 
@@ -156,6 +220,8 @@ class AppContext(QObject):
     # 엔진의 사건 ---------------------------------------------------------------
 
     def _on_event(self, event: Event, flags: SessionFlags | None) -> None:
+        if isinstance(event, WatchChanged) and not self._watch_timer.isActive():
+            self._watch_timer.start()
         plan_id = getattr(event, "plan_id", "")
         if not plan_id:
             return

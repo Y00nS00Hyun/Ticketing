@@ -18,8 +18,9 @@ from ticket_assistant.core.errors import TicketAssistantError
 from ticket_assistant.core.events import Event
 from ticket_assistant.core.session import UserCommand
 from ticket_assistant.engine import Engine
-from ticket_assistant.models import ReservationPlan
+from ticket_assistant.models import ChannelId, ReservationPlan, WatchProduct, WatchTask
 from ticket_assistant.services.clock import TimeSyncStatus
+from ticket_assistant.services.watch_report import WatchReport
 
 logger = logging.getLogger(__name__)
 
@@ -106,10 +107,79 @@ class EngineBridge(QObject):
     def send(self, plan_id: str, command: UserCommand) -> None:
         self._watch(self._engine.call(lambda: self._engine.orchestrator.send(plan_id, command)))
 
-    def emergency_stop(self, on_result: Callable[[int], None]) -> None:
+    def emergency_stop(self, on_result: Callable[[tuple[int, int]], None]) -> None:
+        """멈춘 (예약, 감시)의 수를 받는다."""
+        self._watch(self._engine.call(self._engine.emergency_stop), on_result)
+
+    # 취소표 감시 ---------------------------------------------------------------
+
+    def resume_watches(
+        self, keep: bool, on_result: Callable[[tuple[WatchTask, ...]], None]
+    ) -> None:
+        """이어서 감시하는 작업을 받는다."""
+        self._watch(self._engine.call(self._engine.watcher.resume, keep), on_result)
+
+    def save_watch(self, task: WatchTask, start: bool = False) -> None:
+        watcher = self._engine.watcher
+
+        def save() -> None:
+            watcher.save(task)
+            if start:
+                watcher.start(task.id)
+
+        self._watch(self._engine.call(save))
+
+    def start_watch(self, task_id: str) -> None:
+        self._watch(self._engine.call(self._engine.watcher.start, task_id))
+
+    def pause_watch(self, task_id: str) -> None:
+        self._watch(self._engine.call(self._engine.watcher.pause, task_id))
+
+    def finish_watch(self, task_id: str, reason: str) -> None:
+        self._watch(self._engine.call(self._engine.watcher.finish, task_id, reason))
+
+    def delete_watch(self, task_id: str) -> None:
+        self._watch(self._engine.call(self._engine.watcher.delete, task_id))
+
+    def leave_site(self, site_url: str, on_done: Callable[[], None]) -> None:
+        """그 주소의 감시를 모두 지운다. 지우지 못했어도 on_done을 부른다."""
+        future = self._engine.call(self._engine.watcher.leave, site_url)
+        self._watch(future, lambda _: on_done(), on_done)
+
+    def watch_reports(self, on_result: Callable[[tuple[WatchReport, ...]], None]) -> None:
+        self._watch(self._engine.call(self._engine.watcher.reports), on_result)
+
+    def watch_products(
+        self,
+        provider: str,
+        site_url: str,
+        on_result: Callable[[tuple[WatchProduct, ...], str], None],
+    ) -> None:
+        """(고를 수 있는 지점과 테마, 읽지 못했으면 그 까닭)을 받는다."""
+
+        async def ask() -> tuple[tuple[WatchProduct, ...], str]:
+            try:
+                return await self._engine.watcher.products(provider, site_url), ""
+            except TicketAssistantError as error:
+                return (), str(error)
+
         self._watch(
-            self._engine.call(lambda: self._engine.orchestrator.emergency_stop()), on_result
+            self._engine.submit(ask()),
+            lambda found: on_result(*found),
+            lambda: on_result((), "실행 로그를 확인해 주세요."),
         )
+
+    def open_booking(self, provider: str, url: str) -> None:
+        self._watch(self._engine.submit(self._engine.watcher.open_booking(provider, url)))
+
+    def alert_done(self, channel: ChannelId, alert_id: str, problem: str) -> None:
+        """화면이 알림을 내보낸 결과. problem이 비어 있으면 잘 알린 것이다."""
+        done = self._engine.watcher.alert_done
+        self._watch(self._engine.call(done, channel, alert_id, problem))
+
+    def clear_watch_history(self, on_result: Callable[[int], None]) -> None:
+        """남겨 둔 알림 기록의 수를 받는다."""
+        self._watch(self._engine.call(self._engine.watcher.clear_history), on_result)
 
     # 브라우저 -----------------------------------------------------------------
 
