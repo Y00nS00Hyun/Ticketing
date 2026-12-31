@@ -63,7 +63,7 @@ _READ_PAGE = """
 async def read_snapshot(
     page: Page, adapter: ProviderAdapter, timeout: float = 5.0
 ) -> PageSnapshot | None:
-    """화면이 바뀌는 중이거나 확인창이 떠 있어 읽을 수 없으면 None."""
+    """화면이 바뀌는 중이거나 확인창이 떠 있어 읽을 수 없으면 None. 빈 탭과 연결 실패 화면도 그렇다."""
     argument = {
         "probes": [
             {"name": p.name, "selectors": list(p.selectors), "fields": dict(p.fields)}
@@ -78,7 +78,7 @@ async def read_snapshot(
     except PlaywrightError as error:
         logger.debug("화면을 읽지 못했습니다: %s", error)
         return None
-    if not raw["ready"]:
+    if not raw["ready"] or raw["url"].startswith(("about:", "chrome-error:")):
         return None
     elements = {
         name: ElementState(

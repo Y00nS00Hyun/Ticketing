@@ -58,7 +58,7 @@ from ticket_assistant.gui.pages.watch_dashboard import WatchPage
 from ticket_assistant.gui.text import alert_line
 from ticket_assistant.gui.widgets import button, guard_wheel, label, row, set_role
 from ticket_assistant.models import AlertMessage, ChannelId, ReservationPlan, WatchTask
-from ticket_assistant.services.clock import SyncLevel, TimeSyncStatus
+from ticket_assistant.services.clock import ClockWatch, SyncLevel, TimeSyncStatus
 from ticket_assistant.services.notification import SoundPlayer
 from ticket_assistant.services.repository import Repository
 
@@ -66,6 +66,8 @@ logger = logging.getLogger(__name__)
 
 STOP_SHORTCUT = "Ctrl+Shift+X"
 TIME_CHECK_MS = 30 * 60 * 1000
+TIME_RETRY_MS = 10_000
+"""시각 확인이 실패했을 때 처음 다시 해 보기까지의 시간. 계속 안 되면 두 배씩 늘린다."""
 # 앱이 꺼져 있던 사이에 오픈 시각이 지났어도 이만큼까지는 이어서 연다.
 RESUME_LIMIT = dt.timedelta(minutes=5)
 TOAST_KEPT = 60.0
@@ -257,9 +259,11 @@ class MainWindow(QMainWindow):
         self._clock_timer = QTimer(self)
         self._clock_timer.timeout.connect(self._tick)
         self._clock_timer.start(100)
+        self._clock_watch = ClockWatch()
         self._sync_timer = QTimer(self)
         self._sync_timer.timeout.connect(self.check_time)
         self._sync_timer.start(TIME_CHECK_MS)
+        self._time_retry = TIME_RETRY_MS
         self._tick()
 
     # 화면 구성 ----------------------------------------------------------------
@@ -320,6 +324,10 @@ class MainWindow(QMainWindow):
     # 시각 --------------------------------------------------------------------
 
     def _tick(self) -> None:
+        if self._clock_watch.moved():
+            logger.info("PC 시계가 바뀌어 표준 시각을 다시 확인합니다.")
+            self._time_retry = TIME_RETRY_MS
+            self.check_time()
         text = f"{self.context.now():%H:%M:%S}"
         if text != self._now.text():
             self._now.setText(text)
@@ -328,6 +336,12 @@ class MainWindow(QMainWindow):
         self.context.bridge.check_time(self._show_time)
 
     def _show_time(self, status: TimeSyncStatus) -> None:
+        if status.offset_seconds is None:
+            self._sync_timer.start(self._time_retry)
+            self._time_retry = min(self._time_retry * 2, TIME_CHECK_MS)
+        else:
+            self._sync_timer.start(TIME_CHECK_MS)
+            self._time_retry = TIME_RETRY_MS
         text = status.message
         corrected = self.context.settings.use_time_correction and status.offset_seconds is not None
         if corrected and status.level is not SyncLevel.GOOD:

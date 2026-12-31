@@ -152,6 +152,20 @@ def test_failed_check_keeps_the_last_measurement(engine):
     assert engine.clock.offset_seconds == 3.0
 
 
+def test_time_is_measured_again_when_the_pc_clock_moves_meanwhile(engine, monkeypatch):
+    real, answers = time.time, [3.0, 1.0]
+
+    class Moving:
+        async def measure(self):
+            if len(answers) == 2:
+                monkeypatch.setattr(time, "time", lambda: real() + 2)
+            return TimeSyncStatus(SyncLevel.WARNING, answers.pop(0))
+
+    engine._time_sync = Moving()
+    engine.submit(engine.check_time()).result(5)
+    assert engine.clock.offset_seconds == 1.0
+
+
 def test_time_correction_follows_the_setting(engine):
     engine.submit(engine.check_time()).result(5)
     assert engine.clock.offset_seconds == 3.0

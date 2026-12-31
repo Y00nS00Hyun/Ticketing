@@ -83,6 +83,9 @@ def available_commands(
         return (UserCommand.CONFIRM_LOGIN, *((UserCommand.REOPEN_PAGE,) if opened else ()))
     if not opened or state not in _OPENED_STATES | {State.WAITING_FOR_OPEN}:
         return ()
+    if state is State.WAITING_FOR_OPEN and not can_observe:
+        # 열어 봤지만 아직 열리지 않았다. 다시 여는 것이 먼저다.
+        return (UserCommand.REOPEN_PAGE, UserCommand.SELECTION_DONE, UserCommand.MARK_FAILED)
     control: tuple[UserCommand, ...] = ()
     if can_observe:
         control = (UserCommand.TAKE_CONTROL if observing else UserCommand.RESUME_OBSERVING,)
@@ -271,7 +274,6 @@ class ReservationSession:
         """
         for attempt in range(1, self._config.max_attempts + 1):
             delay = self._config.retry_delay * 2 ** (attempt - 1)
-            interrupted = False
             self._guide("사이트의 응답을 기다리는 중입니다. 새로고침하지 말고 기다려 주세요.")
             try:
                 status, retry_after = await self._open(
@@ -279,7 +281,7 @@ class ReservationSession:
                 )
             except NavigationFailedError as error:
                 problem = str(error)
-                if interrupted := isinstance(error, NavigationInterruptedError):
+                if isinstance(error, NavigationInterruptedError):
                     # 새로고침은 지금 다시 부르라는 뜻이다. 다른 곳으로 가는지만 보고 곧 다시 연다.
                     delay = min(delay, INTERRUPTED_DELAY)
             else:
@@ -295,16 +297,11 @@ class ReservationSession:
                     logger.info("[%s] 사용자가 탭을 직접 쓰고 있어 그대로 둡니다.", self.plan.title)
                     break
         else:
-            if not interrupted:
-                raise NavigationFailedError(
-                    f"{self._config.max_attempts}번 시도했지만 예약 페이지를 열지 못했습니다. "
-                    f"{problem}"
-                )
-            # 거듭 새로고침하는 중이다. 실패로 끝내지 않고, 언제 다시 열지 사용자가 정하게 한다.
+            # 실패로 끝내지 않는다. 사용자가 직접 들어가거나 다시 열면 이어서 따라간다.
             self._opened = True
             self._problem(
-                "예약 페이지가 아직 열리지 않았습니다",
-                "새로고침을 멈추고 앱에서 '페이지 다시 열기'를 눌러 주세요.",
+                "예약 페이지를 아직 열지 못했습니다",
+                f"{problem} 앱에서 '페이지 다시 열기'를 눌러 주세요.",
             )
             return
         self._opened = True
@@ -537,7 +534,7 @@ class ReservationSession:
         elif self._login_confirmed.is_set() or self.state is State.LOGIN_REQUIRED:
             self._problem(
                 "브라우저가 닫혔습니다",
-                "오픈 시각에 다시 엽니다. 로그인이 풀렸을 수 있으니 확인해 주세요.",
+                "예약 페이지를 열 때 다시 엽니다. 로그인이 풀렸을 수 있으니 확인해 주세요.",
             )
 
     # 마무리 ---------------------------------------------------------------

@@ -23,7 +23,12 @@ from ticket_assistant.core.errors import BrowserUnavailableError
 from ticket_assistant.core.events import EventBus
 from ticket_assistant.core.orchestrator import Orchestrator
 from ticket_assistant.services.availability_watcher import AvailabilityWatcher
-from ticket_assistant.services.clock import SystemClock, TimeSyncService, TimeSyncStatus
+from ticket_assistant.services.clock import (
+    ClockWatch,
+    SystemClock,
+    TimeSyncService,
+    TimeSyncStatus,
+)
 from ticket_assistant.services.repository import Repository
 
 logger = logging.getLogger(__name__)
@@ -154,7 +159,10 @@ class Engine:
 
     async def check_time(self) -> TimeSyncStatus:
         """표준 시각과의 차이를 재서 반영한다. 이번에 재지 못했으면 전에 잰 값을 둔다."""
+        watch = ClockWatch()
         status = await self._time_sync.measure()
+        while watch.moved():
+            status = await self._time_sync.measure()
         if status.offset_seconds is None:
             return replace(status, kept=self.clock.offset_seconds != 0)
         if self._settings.use_time_correction:

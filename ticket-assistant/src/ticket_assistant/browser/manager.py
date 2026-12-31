@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
-from urllib.parse import urldefrag
+from urllib.parse import unquote, urldefrag
 
 from playwright.async_api import (
     Browser,
@@ -83,6 +83,11 @@ class NavigationResult:
     retry_after: float | None = None
 
 
+def _plain(url: str) -> str:
+    """같은 화면의 주소인지 견줄 때 쓴다. 브라우저는 한글을 바꿔 적고 빈 경로에 /를 붙인다."""
+    return unquote(urldefrag(url).url).rstrip("/")
+
+
 class TabWatch:
     """예약 페이지를 여는 동안과 다시 열기를 기다리는 동안, 사용자가 그 탭을 쓰기 시작하는지 지켜본다.
 
@@ -90,37 +95,40 @@ class TabWatch:
     다른 곳으로 옮긴 것이 아니므로 셈하지 않는다.
     """
 
-    def __init__(self, page: Page) -> None:
+    def __init__(self, page: Page, url: str) -> None:
         self.taken = asyncio.Event()
         self.given_up = False
         """기다리다 그만둔 페이지가 늦게라도 도착하면 사용자가 이어서 쓰게 둔다."""
         self._page = page
-        self._before = urldefrag(page.url).url
-        self._asked = ""
-        """앱이 연 주소. 지켜보기 시작한 뒤 처음 나가는 요청이다."""
+        self._before = _plain(page.url)
+        self._reopening = self._before == _plain(url)
+        self._asked = False
+        """앱의 요청이 나갔는지. 그전 화면을 부르는 것을 빼면, 처음 나가는 요청이 앱의 것이다."""
         page.on("request", self._on_request)
         page.on("framenavigated", self._on_arrival)
 
     def _on_request(self, request: Request) -> None:
         if (
-            not request.is_navigation_request()
-            or request.redirected_from is not None
-            or request.frame != self._page.main_frame
+            request.is_navigation_request()
+            and request.redirected_from is None
+            and request.frame == self._page.main_frame
+            and self._counts(request.url)
         ):
-            return
-        if not self._asked:
-            self._asked = request.url
-        elif self._is_new(request.url):
-            self._take()
+            if self._asked:
+                self._take()
+            self._asked = True
 
     def _on_arrival(self, frame: Frame) -> None:
-        if not self.given_up or frame != self._page.main_frame:
-            return
-        if not frame.url.startswith("chrome-error:") and self._is_new(frame.url):
+        if (
+            self.given_up
+            and frame == self._page.main_frame
+            and not frame.url.startswith("chrome-error:")
+            and self._counts(frame.url)
+        ):
             self._take()
 
-    def _is_new(self, url: str) -> bool:
-        return urldefrag(url).url != self._before or self._before == self._asked
+    def _counts(self, url: str) -> bool:
+        return self._reopening or _plain(url) != self._before
 
     def _take(self) -> None:
         self.taken.set()
@@ -139,10 +147,10 @@ class SessionTabs:
     pages: list[Page] = field(default_factory=list)
     watch: TabWatch | None = None
 
-    def watch_again(self, page: Page) -> TabWatch:
+    def watch_again(self, page: Page, url: str) -> TabWatch:
         if self.watch is not None:
             self.watch.stop()
-        self.watch = TabWatch(page)
+        self.watch = TabWatch(page, url)
         return self.watch
 
     @property
@@ -373,14 +381,14 @@ class BrowserManager:
         """예약의 기본 탭에서 주소를 한 번 연다."""
         page = await self.prepare(plan_id)
         context, tabs = self._context, self.tabs(plan_id)
-        watch = tabs.watch_again(page)
+        watch = tabs.watch_again(page, url)
         try:
             await page.bring_to_front()
             # 답이 온 것까지만 확인한다. 딸린 파일이 늦다고 다시 열면 이미 뜬 대기 번호를 잃는다.
             response = await page.goto(url, wait_until="commit", timeout=timeout_ms)
             if await _is_old_copy(page):
                 # 로그인할 때 받아 둔 화면이다. 새로고침해야 사이트에 지금 화면을 묻는다.
-                watch = tabs.watch_again(page)
+                watch = tabs.watch_again(page, page.url)
                 response = await page.reload(wait_until="commit", timeout=timeout_ms)
         except PlaywrightTimeout as error:
             watch.given_up = True

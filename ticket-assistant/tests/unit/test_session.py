@@ -172,14 +172,27 @@ async def test_network_errors_retry_with_growing_delay_then_recover():
     assert clock.now() == NOON + dt.timedelta(seconds=2 + 4)
 
 
-async def test_gives_up_after_three_attempts():
-    failure = NavigationFailedError("끊김")
-    browser = FakeBrowser(200, failure, failure, failure, failure)
-    session, _, _, _ = make_session(browser)
-    entry = await finish(session)
-    assert entry.final_state == "FAILED"
-    assert "3번 시도" in entry.reason
+@pytest.mark.parametrize(
+    "problem",
+    [NavigationFailedError("끊김"), NavigationInterruptedError("새로고침"), 503],
+    ids=["network", "constant reloading", "server"],
+)
+async def test_page_that_does_not_open_is_handed_to_the_user(problem):
+    """스스로는 세 번까지만 연다. 실패로 끝내면 사용자가 들어가도 따라가지 못한다."""
+    browser = FakeBrowser(200, problem, problem, problem)
+    session, _, _, recorder = make_session(browser)
+    running = asyncio.create_task(session.run())
+    await until(lambda: session.opened)
     assert browser.opened.count(MELON["reservation_url"]) == 3
+    assert session.state is State.WAITING_FOR_OPEN, "열리지 않았는데 열었다고 적었다"
+    assert "아직 열지 못했습니다" in recorder.of(AlertRaised)[-1].title
+    assert "'페이지 다시 열기'" in recorder.of(GuidanceChanged)[-1].message
+    shown = available_commands(session.state, opened=True, observing=False, can_observe=False)
+    assert shown[0] is UserCommand.REOPEN_PAGE, "맨 앞 단추가 지금 할 일이다"
+    session.send(UserCommand.REOPEN_PAGE)
+    await until(lambda: session.state is State.USER_SELECTION)
+    session.stop("시험 끝")
+    await running
 
 
 async def test_server_requested_delay_is_respected_within_a_limit():
@@ -257,21 +270,6 @@ async def test_reload_during_the_opening_opens_again_soon():
     await finish(session, (State.USER_SELECTION, UserCommand.MARK_COMPLETED))
     assert browser.opened.count(MELON["reservation_url"]) == 2
     assert clock.now() == NOON + dt.timedelta(seconds=1)
-
-
-async def test_constant_reloading_hands_the_tab_over_instead_of_failing():
-    browser = FakeBrowser(200, *[NavigationInterruptedError("끊김")] * 3)
-    session, _, _, recorder = make_session(browser)
-    running = asyncio.create_task(session.run())
-    await until(lambda: session.opened)
-    assert browser.opened.count(MELON["reservation_url"]) == 3
-    assert session.state is State.WAITING_FOR_OPEN, "열리지 않았는데 열었다고 적었다"
-    assert "아직 열리지 않았습니다" in recorder.of(AlertRaised)[-1].title
-    assert "'페이지 다시 열기'" in recorder.of(GuidanceChanged)[-1].message
-    session.send(UserCommand.REOPEN_PAGE)
-    await until(lambda: session.state is State.USER_SELECTION)
-    session.stop("시험 끝")
-    await running
 
 
 async def test_wrong_host_is_refused_before_opening_anything():

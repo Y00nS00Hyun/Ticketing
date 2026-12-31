@@ -1,6 +1,7 @@
 """메인 창: 화면 전환, 알림 줄, 긴급 중단, 이어서 기다리기, 닫기."""
 
 import datetime as dt
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -21,9 +22,10 @@ from ticket_assistant.core.events import (
     TabInfo,
 )
 from ticket_assistant.core.state_machine import State
-from ticket_assistant.gui.main_window import STOP_SHORTCUT
+from ticket_assistant.gui.main_window import STOP_SHORTCUT, TIME_CHECK_MS
 from ticket_assistant.gui.widgets import confirm
 from ticket_assistant.models import NotificationPreferences
+from ticket_assistant.services.clock import SyncLevel, TimeSyncStatus
 
 
 def test_every_page_opens_from_the_list(desk):
@@ -313,6 +315,22 @@ def test_time_check_is_shown(desk, qtbot):
     desk.window.check_time()
     qtbot.waitUntil(lambda: "맞습니다" in desk.window._sync.text())
     assert desk.window.settings_page.time_note.text() == desk.window._sync.text()
+
+
+def test_time_is_checked_again_when_the_pc_wakes_up(desk, qtbot, monkeypatch):
+    """깨어나면 PC 시계가 몇 초씩 바뀌고, 네트워크는 조금 뒤에야 이어진다."""
+    answers = [TimeSyncStatus(SyncLevel.UNKNOWN), TimeSyncStatus(SyncLevel.WARNING, 1.5)]
+
+    class Waking:
+        async def measure(self):
+            return answers.pop(0)
+
+    monkeypatch.setattr(desk.engine, "_time_sync", Waking())
+    monkeypatch.setattr("ticket_assistant.gui.main_window.TIME_RETRY_MS", 50)
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 15.7)
+    qtbot.waitUntil(lambda: desk.engine.clock.offset_seconds == 1.5)
+    assert desk.window._sync_timer.interval() == TIME_CHECK_MS
 
 
 def test_refused_request_is_explained(desk, qtbot):
