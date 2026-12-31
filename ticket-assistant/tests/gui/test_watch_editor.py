@@ -171,6 +171,21 @@ def test_wish_left_in_the_fields_is_asked_about(open_editor, answer, saved):
         assert [f"{item.start:%H:%M}" for item in items] == saved
 
 
+def test_looking_at_a_wish_is_not_a_change(open_editor, site):
+    """칸으로는 그대로 나타낼 수 없는 날짜도 있다. 보기만 했는데 고쳤다고 물으면 안 된다."""
+    task = wish(site, "19:00")
+    [item] = task.preference.priorities
+    days = tuple(TOMORROW + dt.timedelta(days=n) for n in (0, 1, 8))
+    item = item.model_copy(update={"dates": days})
+    wants = task.preference.model_copy(update={"priorities": (item,)})
+    task = task.model_copy(update={"preference": wants})
+    editor = open_editor(task)
+    editor.order.view.setCurrentRow(0)
+    assert editor.picker.item() != item, "칸으로 나타낼 수 있는 날짜라 시험이 되지 않는다"
+    click(editor, "저장")
+    assert editor.saved == task
+
+
 def test_impossible_wish_left_in_the_fields_is_explained(open_editor):
     editor = open_editor()
     put(editor, "19:00")

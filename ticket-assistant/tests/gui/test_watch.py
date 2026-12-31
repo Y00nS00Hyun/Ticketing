@@ -15,6 +15,7 @@ from ticket_assistant.adapters.registry import ProviderRegistry, default_registr
 from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.events import AlertKind, AlertRaised, LocalAlert
 from ticket_assistant.core.state_machine import State
+from ticket_assistant.gui import theme
 from ticket_assistant.gui.main_window import TOASTS_TOGETHER
 from ticket_assistant.gui.pages.practice import WATCH, WATCH_PROVIDER, open_watch_site
 from ticket_assistant.gui.pages.priority_editor import MOST_DAYS
@@ -381,6 +382,19 @@ def test_problem_goes_away_when_it_is_solved(lookout, site, qtbot):
     qtbot.waitUntil(lambda: not trouble.isVisible(), timeout=20_000)
 
 
+def test_problem_the_reports_do_not_show_stays_until_closed(lookout, site, qtbot):
+    """풀렸는지 알 수 없는 문제까지 저절로 치우면, 사용자가 보기 전에 사라진다."""
+    notices = lookout.window.watch_notices
+    begin(lookout, qtbot, wish(site, "19:00"))
+    message = AlertMessage("1", "감시에 문제가 있습니다", "까닭", WATCH_PROVIDER)
+    lookout.tell(LocalAlert(ChannelId.APP, message))
+    for _ in range(2):
+        qtbot.waitSignal(lookout.context.watches_changed).wait()
+    assert notices.trouble.isVisible()
+    click(notices, "닫기")
+    assert not notices.trouble.isVisible()
+
+
 def test_alert_can_be_used_while_editing(lookout, site, qtbot):
     """편집 창이 떠 있는 동안 본 창의 단추는 눌리지 않는다."""
     begin(lookout, qtbot, wish(site, "19:00"))
@@ -399,6 +413,47 @@ def test_alert_can_be_used_while_editing(lookout, site, qtbot):
     lookout.context.edit_watch.emit(None)
     assert lookout.window.watch_notices.offer.isVisible()
     assert len(lookout.opened) == 1
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["감시하기 전", "다른 화면을 보는 사이"])
+def test_open_slot_is_brought_into_view(lookout, site, qtbot, early):
+    """회차가 많아 표 아래쪽에 있어도, 열린 회차가 보여야 한다."""
+    page, last = lookout.window.watch, TOMORROW + dt.timedelta(days=2)
+    days = tuple(TOMORROW + dt.timedelta(days=n) for n in range(3))
+    task = wish(site, "17:30-20:30")
+    [item] = task.preference.priorities
+    wants = task.preference.model_copy(
+        update={"priorities": (item.model_copy(update={"dates": days}),)}
+    )
+
+    def seen() -> bool:
+        place = page.slots.visualItemRect(page.slots.item(8, 0))
+        return page.slots.viewport().rect().contains(place)
+
+    if early:
+        cancel(site, "20:30", last)
+    lookout.window.go_to("watch")
+    begin(lookout, qtbot, task.model_copy(update={"preference": wants}))
+    qtbot.waitUntil(lambda: len(rows(page.slots)) == 9)
+    if not early:
+        assert not seen(), "모든 줄이 보여 시험이 되지 않는다"
+        lookout.window.go_to("logs")
+        cancel(site, "20:30", last)
+    qtbot.waitUntil(lambda: rows(page.slots)[8][4] == "예약 가능")
+    lookout.window.go_to("watch")
+    qtbot.waitUntil(seen)
+
+
+def test_chosen_slot_is_forgotten_with_another_watch(lookout, site, qtbot):
+    page = lookout.window.watch
+    lookout.window.go_to("watch")
+    first = begin(lookout, qtbot, wish(site, "19:00", "20:30"))
+    second = begin(lookout, qtbot, wish(site, "20:30", "19:00"))
+    page.select(first.id)
+    page.slots.selectRow(0)
+    page.select(second.id)
+    chosen = rows(page.slots)[page.slots.currentRow()]
+    assert (chosen[0], chosen[3]) == ("1순위", "20:30"), "다른 감시에서 고른 19:00이 남았다"
 
 
 def test_open_slot_is_ready_to_be_booked(lookout, site, qtbot):
@@ -420,6 +475,8 @@ def test_open_slot_is_ready_to_be_booked(lookout, site, qtbot):
     cancel(site, "19:00")
     qtbot.waitUntil(lambda: rows(page.slots)[0][4] == "예약 가능")
     assert picked() == "17:30", "사용자가 고른 회차가 저절로 바뀌었다"
+    colors = [page.slots.item(r, 4).foreground().color().name() for r in range(3)]
+    assert colors == [theme.PRIMARY.lower(), theme.INK.lower(), theme.INK.lower()]
 
 
 def test_problem_alert_leads_to_the_watch_page(lookout, qtbot):
