@@ -16,14 +16,17 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import urldefrag
 
 from playwright.async_api import (
     Browser,
     BrowserContext,
     Dialog,
     Download,
+    Frame,
     Page,
     Playwright,
+    Request,
     Response,
     async_playwright,
 )
@@ -31,7 +34,11 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from ticket_assistant.config.settings import BrowserKind
-from ticket_assistant.core.errors import BrowserUnavailableError, NavigationFailedError
+from ticket_assistant.core.errors import (
+    BrowserUnavailableError,
+    NavigationFailedError,
+    NavigationInterruptedError,
+)
 from ticket_assistant.core.events import BrowserStatusChanged, EventBus, FileDownloaded, TabInfo
 from ticket_assistant.core.redaction import redact_url
 
@@ -42,6 +49,11 @@ CLOSE_TIMEOUT = 5.0
 """브라우저가 스스로 닫히기를 기다리는 시간(초). 넘으면 강제로 끝낸다."""
 FORCE_TIMEOUT = 3.0
 """강제로 끝나기를 기다리는 시간(초). 넘으면 뒷정리를 드라이버에 맡기고 넘어간다."""
+# 여는 사이에 사용자가 새로고침하거나, 멈추거나, 다른 곳으로 옮겼을 때 Playwright가 하는 말
+_INTERRUPTED = ("net::ERR_ABORTED", "interrupted by another navigation")
+# 다시 여는 일은 간격과 횟수를 정해 둔 앱이 맡는다. 끄지 않으면 Chromium도 실패한 화면을 스스로
+# 다시 불러, 그렇게 들어간 화면을 앱이 또 열어 밀어낼 수 있다.
+_NO_AUTO_RELOAD = "--disable-auto-reload"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,12 +77,61 @@ class NavigationResult:
     retry_after: float | None = None
 
 
+class TabWatch:
+    """예약 페이지를 여는 동안과 다시 열기를 기다리는 동안, 사용자가 그 탭을 쓰기 시작하는지 지켜본다.
+
+    여는 사이에 누른 새로고침은 예약 페이지가 아니라 그전 화면을 다시 부른다. 그것은 사용자가
+    다른 곳으로 옮긴 것이 아니므로 셈하지 않는다.
+    """
+
+    def __init__(self, page: Page) -> None:
+        self.taken = asyncio.Event()
+        self.given_up = False
+        """기다리다 그만둔 페이지가 늦게라도 도착하면 사용자가 이어서 쓰게 둔다."""
+        self._page = page
+        self._before = urldefrag(page.url).url
+        self._asked = ""
+        """앱이 연 주소. 지켜보기 시작한 뒤 처음 나가는 요청이다."""
+        page.on("request", self._on_request)
+        page.on("framenavigated", self._on_arrival)
+
+    def _on_request(self, request: Request) -> None:
+        if (
+            not request.is_navigation_request()
+            or request.redirected_from is not None
+            or request.frame != self._page.main_frame
+        ):
+            return
+        if not self._asked:
+            self._asked = request.url
+        elif self._is_new(request.url):
+            self._take()
+
+    def _on_arrival(self, frame: Frame) -> None:
+        if not self.given_up or frame != self._page.main_frame:
+            return
+        if not frame.url.startswith("chrome-error:") and self._is_new(frame.url):
+            self._take()
+
+    def _is_new(self, url: str) -> bool:
+        return urldefrag(url).url != self._before or self._before == self._asked
+
+    def _take(self) -> None:
+        self.taken.set()
+        self.stop()
+
+    def stop(self) -> None:
+        self._page.remove_listener("request", self._on_request)
+        self._page.remove_listener("framenavigated", self._on_arrival)
+
+
 @dataclass
 class SessionTabs:
     """예약 하나가 쓰는 탭들. 마지막에 열린 팝업이 현재 화면이다."""
 
     plan_id: str
     pages: list[Page] = field(default_factory=list)
+    watch: TabWatch | None = None
 
     @property
     def main(self) -> Page | None:
@@ -216,7 +277,7 @@ class BrowserManager:
         launch = {
             "headless": self._options.headless,
             "channel": channel,
-            "args": [] if self._options.headless else ["--start-maximized"],
+            "args": [_NO_AUTO_RELOAD, *([] if self._options.headless else ["--start-maximized"])],
         }
         view = {} if self._options.headless else {"no_viewport": True}
         try:
@@ -291,22 +352,39 @@ class BrowserManager:
     ) -> NavigationResult:
         """예약의 기본 탭에서 주소를 한 번 연다."""
         page = await self.prepare(plan_id)
-        context = self._context
+        context, tabs = self._context, self.tabs(plan_id)
+        if tabs.watch is not None:
+            tabs.watch.stop()
+        tabs.watch = watch = TabWatch(page)
         try:
             await page.bring_to_front()
-            response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+            # 답이 온 것까지만 확인한다. 딸린 파일이 늦다고 다시 열면 이미 뜬 대기 번호를 잃는다.
+            response = await page.goto(url, wait_until="commit", timeout=timeout_ms)
         except PlaywrightTimeout as error:
+            watch.given_up = True
             raise NavigationFailedError("응답이 늦어 페이지를 열지 못했습니다.") from error
         except PlaywrightError as error:
             if self._context is not context:
                 raise BrowserUnavailableError(
                     "페이지를 여는 중에 브라우저가 닫혔습니다."
                 ) from error
+            if any(words in str(error) for words in _INTERRUPTED):
+                raise NavigationInterruptedError(
+                    "여는 사이에 새로고침하거나 멈춰서 페이지가 열리지 않았습니다."
+                ) from error
             logger.warning("페이지 열기 실패: %s", error)
             raise NavigationFailedError("네트워크 문제로 페이지를 열지 못했습니다.") from error
+        if response is None or response.status < 500:
+            watch.stop()
         if response is None:
             return NavigationResult(None)
         return NavigationResult(response.status, _retry_after(response))
+
+    async def taken(self, plan_id: str) -> None:
+        """열지 못한 예약 탭을 사용자가 직접 쓰기 시작할 때까지 기다린다."""
+        watch = self.tabs(plan_id).watch
+        assert watch is not None  # noqa: S101
+        await watch.taken.wait()
 
     async def show(self, plan_id: str) -> bool:
         """예약이 쓰는 창을 앞으로 가져온다."""
@@ -340,11 +418,14 @@ class BrowserManager:
 
     async def _keep_download(self, download: Download) -> None:
         """받은 파일을 다운로드 폴더에 남긴다. 그냥 두면 Playwright가 브라우저를 닫을 때 지운다."""
-        folder = self._options.downloads_dir
+        folder, context = self._options.downloads_dir, self._context
+        if folder is None:
+            return
         path = None
         try:
-            # 취소했거나 연결이 끊긴 것은 브라우저가 이미 보여 준다.
-            if folder is None or await download.failure() == "canceled":
+            canceled = await download.failure() == "canceled"
+            if canceled and self._context is context and not self._stopping:
+                # 사용자가 취소했거나 연결이 끊긴 것은 브라우저가 이미 보여 준다.
                 return
             path = await _save(download, folder)
             logger.info("받은 파일을 다운로드 폴더에 저장했습니다.")

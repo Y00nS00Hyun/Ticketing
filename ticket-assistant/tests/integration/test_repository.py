@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 
 from tests.support import NOON, make_plan
+from ticket_assistant.adapters.generic import GenericAdapter
 from ticket_assistant.adapters.keyescape import OPEN_TIMES
+from ticket_assistant.adapters.registry import ProviderRegistry
 from ticket_assistant.config.settings import AppSettings, BrowserKind, ProviderSettings
 from ticket_assistant.models import HistoryEntry, HistoryStep, OpeningRule, ReservationPreset
 from ticket_assistant.services.opening_rules import seed_opening_rules
@@ -108,6 +110,24 @@ def test_opening_rules_are_seeded_once_and_user_edits_survive(repository):
     after = {r.branch: r for r in repository.opening_rules("keyescape")}
     assert after["홍대점"].days_before == 7
     assert "강남점" not in after
+
+
+def test_rules_of_a_provider_added_later_are_seeded_too(repository):
+    """앱을 쓰던 PC에 새 예약처가 들어와도 그 규칙이 보인다. 사용자가 먼저 넣은 것은 그대로 둔다."""
+    seed_opening_rules(repository)
+    own = OpeningRule(provider="new", branch="본점", open_time=dt.time(9))
+    repository.save_opening_rule(own)
+
+    class New(GenericAdapter):
+        id = "new"
+        opening_rules = tuple(
+            OpeningRule(provider="new", branch=branch, open_time=dt.time(20))
+            for branch in ("본점", "2호점")
+        )
+
+    seed_opening_rules(repository, ProviderRegistry([New()]))
+    hours = {rule.branch: rule.open_time.hour for rule in repository.opening_rules("new")}
+    assert hours == {"본점": 9, "2호점": 20}
 
 
 def test_rule_for_the_same_branch_is_replaced(repository):

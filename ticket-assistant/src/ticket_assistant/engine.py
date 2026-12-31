@@ -88,6 +88,7 @@ class Engine:
         self._loop = asyncio.get_running_loop()
         self._stop = asyncio.Event()
         self.browser = BrowserManager(self._browser_options(self._settings), self.bus)
+        self.browser.on_lost(lambda: self.submit(self._forget_login()))
         self.orchestrator = Orchestrator(
             self.registry,
             self._repository,
@@ -132,7 +133,7 @@ class Engine:
 
         return self.submit(run())
 
-    def apply_settings(self, settings: AppSettings) -> None:
+    def apply_settings(self, settings: AppSettings) -> Future[None]:
         self._settings = settings
 
         async def apply() -> None:
@@ -143,7 +144,7 @@ class Engine:
                 self.clock.offset_seconds = 0.0
             await self._forget_login()
 
-        self.submit(apply())
+        return self.submit(apply())
 
     def emergency_stop(self) -> tuple[int, int]:
         """예약과 감시를 모두 멈춘다. 멈춘 (예약, 감시)의 수를 돌려준다. 엔진 스레드에서 부른다."""

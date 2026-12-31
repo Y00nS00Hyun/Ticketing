@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from tests.processes import SLOW_EXIT, is_running
+from tests.processes import SLOW_EXIT, is_running, kill_browser
 from tests.support import Recorder, make_plan, until
 from ticket_assistant.config.paths import AppPaths
 from ticket_assistant.config.settings import AppSettings
@@ -114,7 +114,8 @@ def test_kept_login_is_erased_when_it_is_not_wanted(tmp_path, cookies, keep):
     assert cookies.exists() is keep
 
 
-def test_login_in_use_is_erased_after_the_browser_closes(tmp_path, cookies):
+@pytest.mark.parametrize("by", ["app", "user"])
+def test_login_in_use_is_erased_after_the_browser_closes(tmp_path, cookies, by):
     paths = AppPaths(tmp_path)
     settings = AppSettings(keep_login=True)
     engine = Engine(
@@ -126,7 +127,11 @@ def test_login_in_use_is_erased_after_the_browser_closes(tmp_path, cookies):
         engine.apply_settings(AppSettings(keep_login=False))
         engine.submit(asyncio.sleep(0.3)).result(5)
         assert cookies.exists(), "브라우저가 떠 있는 동안에는 지우지 않는다"
-        engine.submit(engine.close_browser()).result(60)
+        if by == "app":
+            engine.submit(engine.close_browser()).result(60)
+        else:
+            engine.submit(kill_browser(engine.browser)).result(60)
+            engine.submit(until(lambda: not paths.browser_profile.exists(), SLOW_EXIT)).result()
         assert not paths.browser_profile.exists()
     finally:
         engine.stop()

@@ -27,6 +27,7 @@ from ticket_assistant.core.errors import (
     BrowserUnavailableError,
     LayoutChangedError,
     NavigationFailedError,
+    NavigationInterruptedError,
     PolicyViolationError,
     TicketAssistantError,
 )
@@ -42,10 +43,13 @@ from ticket_assistant.core.events import (
 )
 from ticket_assistant.core.state_machine import State, StateMachine, Transition
 from ticket_assistant.models import HistoryEntry, HistoryStep, ReservationPlan
-from ticket_assistant.services.clock import Clock
+from ticket_assistant.services.clock import Clock, nap
 from ticket_assistant.services.scheduler import OpeningTimer, format_lead
 
 logger = logging.getLogger(__name__)
+
+INTERRUPTED_DELAY = 1.0
+"""사용자가 여는 일을 끊었을 때 다시 열기까지 기다리는 시간(초)"""
 
 
 class UserCommand(StrEnum):
@@ -101,6 +105,8 @@ class SessionConfig:
     """브라우저를 켜는 데 몇 초가 걸리므로 오픈 전에 미리 켜 둔다."""
     observe_interval: float = 0.4
     unknown_grace: float = 8.0
+    open_timeout: float = 120.0
+    """예약 페이지의 답을 기다리는 시간(초). 몰리면 1분 넘게 걸린다. 끊고 다시 보내면 처음부터 기다린다."""
     max_attempts: int = 3
     retry_delay: float = 2.0
     max_retry_delay: float = 30.0
@@ -231,16 +237,16 @@ class ReservationSession:
         await timer.wait(opening)
         self._alert(AlertKind.OPENED, "예약이 시작됐습니다", "예약 페이지를 엽니다.")
         await self._open_reservation_page()
-        if self._observing:
-            self._guide("예약 화면을 읽고 있습니다.")
-        else:
-            self._enter_manual_selection()
         await self._follow_user()
 
     async def _prepare_login(self, timer: OpeningTimer) -> None:
         self._machine.transition(State.LOGIN_REQUIRED, "오픈 전에 로그인합니다.")
         try:
-            await self._open(self._adapter.login_url(self.plan))
+            # 로그인 화면이 늦게 떠도 오픈 시각은 넘기지 않는다.
+            async with asyncio.timeout(timer.remaining()):
+                await self._open(self._adapter.login_url(self.plan))
+        except TimeoutError:
+            logger.warning("[%s] 로그인 화면이 오픈 시각까지 뜨지 않았습니다.", self.plan.title)
         except NavigationFailedError as error:
             logger.warning("[%s] 로그인 화면을 열지 못했습니다: %s", self.plan.title, error)
         message = "브라우저에서 로그인한 뒤 앱에서 '로그인 완료'를 눌러 주세요."
@@ -254,35 +260,67 @@ class ReservationSession:
         self._guide("오픈 시각까지 기다리는 중입니다.")
 
     async def _open_reservation_page(self) -> None:
-        """예약 페이지를 연다. 네트워크 오류와 서버 오류만 간격을 늘려 가며 몇 번 더 시도한다."""
-        problem = ""
+        """예약 페이지를 열어 사용자에게 넘긴다. 네트워크 오류와 서버 오류만 몇 번 더 시도한다.
+
+        사용자가 그 탭을 쓰기 시작하면 더 열지 않는다. 들어간 대기열에서 밀려날 수 있다.
+        """
         for attempt in range(1, self._config.max_attempts + 1):
             delay = self._config.retry_delay * 2 ** (attempt - 1)
+            interrupted = False
+            self._guide("사이트의 응답을 기다리는 중입니다. 새로고침하지 말고 기다려 주세요.")
             try:
-                status, retry_after = await self._open(self.plan.reservation_url)
+                status, retry_after = await self._open(
+                    self.plan.reservation_url, timeout_ms=self._config.open_timeout * 1000
+                )
             except NavigationFailedError as error:
                 problem = str(error)
+                if interrupted := isinstance(error, NavigationInterruptedError):
+                    # 새로고침은 지금 다시 부르라는 뜻이다. 다른 곳으로 가는지만 보고 곧 다시 연다.
+                    delay = min(delay, INTERRUPTED_DELAY)
             else:
                 if status is None or status < 500:
-                    self._opened = True
-                    return
+                    break
                 problem = f"서버 오류가 났습니다(HTTP {status})."
                 delay = max(delay, retry_after or 0)
             if attempt < self._config.max_attempts:
                 delay = min(delay, self._config.max_retry_delay)
                 logger.warning("[%s] %s %.0f초 뒤 다시 엽니다.", self.plan.title, problem, delay)
                 self._guide(f"{problem} {delay:.0f}초 뒤 다시 엽니다.")
-                await self._clock.sleep(delay)
-        raise NavigationFailedError(
-            f"{self._config.max_attempts}번 시도했지만 예약 페이지를 열지 못했습니다. {problem}"
-        )
+                if await self._user_takes_over(delay):
+                    logger.info("[%s] 사용자가 탭을 직접 쓰고 있어 그대로 둡니다.", self.plan.title)
+                    break
+        else:
+            if not interrupted:
+                raise NavigationFailedError(
+                    f"{self._config.max_attempts}번 시도했지만 예약 페이지를 열지 못했습니다. "
+                    f"{problem}"
+                )
+            # 거듭 새로고침하는 중이다. 실패로 끝내지 않고, 언제 다시 열지 사용자가 정하게 한다.
+            self._opened = True
+            self._problem(
+                "예약 페이지가 아직 열리지 않았습니다",
+                "새로고침을 멈추고 앱에서 '페이지 다시 열기'를 눌러 주세요.",
+            )
+            return
+        self._opened = True
+        if self._observing:
+            self._guide("예약 화면을 읽고 있습니다.")
+        else:
+            self._enter_manual_selection()
 
-    async def _open(self, url: str) -> tuple[int | None, float | None]:
+    async def _user_takes_over(self, seconds: float) -> bool:
+        """다시 열 때까지 기다린다. 그사이 사용자가 예약 탭을 쓰기 시작하면 곧바로 True."""
+        if self._config.use_system_browser:
+            await self._clock.sleep(seconds)
+            return False
+        return not await nap(self._clock, seconds, self._browser.taken(self.plan.id))
+
+    async def _open(self, url: str, **options: float) -> tuple[int | None, float | None]:
         if self._config.use_system_browser:
             if not await asyncio.to_thread(self._open_external, url):
                 raise NavigationFailedError("기본 브라우저를 열지 못했습니다.")
             return None, None
-        result = await self._browser.open(self.plan.id, url)
+        result = await self._browser.open(self.plan.id, url, **options)
         if result.status in BLOCKED_STATUSES:
             raise AccessRestrictedError(
                 f"사이트가 접근을 제한했습니다(HTTP {result.status}). 자동으로 다시 시도하지 않습니다."
@@ -315,6 +353,8 @@ class ReservationSession:
                 command = await self._next_command(None)
             if command is not None:
                 await self._handle(command)
+            if command is UserCommand.REOPEN_PAGE:
+                last = None
 
     async def _next_command(self, timeout: float | None) -> UserCommand | None:
         with contextlib.suppress(TimeoutError):
@@ -325,8 +365,6 @@ class ReservationSession:
         match command:
             case UserCommand.REOPEN_PAGE:
                 await self._open_reservation_page()
-                if not self._observing:
-                    self._enter_manual_selection()
             case UserCommand.CONFIRM_LOGIN if self.state is State.LOGIN_REQUIRED:
                 self._enter_manual_selection()
             case UserCommand.SELECTION_DONE if self._machine.can_advance(State.USER_CONFIRMATION):

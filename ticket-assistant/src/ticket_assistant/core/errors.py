@@ -48,3 +48,7 @@ class BrowserUnavailableError(TicketAssistantError):
 
 class NavigationFailedError(TicketAssistantError):
     """네트워크 오류로 페이지를 열지 못했다."""
+
+
+class NavigationInterruptedError(NavigationFailedError):
+    """여는 사이에 사용자가 새로고침하거나 멈춰 페이지가 열리지 않았다."""

@@ -125,12 +125,15 @@ def test_slot_bookings_fill_the_comparison(desk, qtbot, kind, best):
 
 
 def test_practice_site_can_be_closed_midway(desk, qtbot):
+    earlier = desk.plan(hours=1)
+    desk.window.dashboard.select(earlier.id)
     plan, _ = begin(desk, "concert")
+    assert desk.window.dashboard.current().id == plan.id, "먼저 고른 예약이 그대로 보인다"
     qtbot.waitUntil(lambda: desk.context.live(plan.id).active)
     desk.window.go_to("practice")
     click(desk.window.practice, "연습 사이트 닫기")
     qtbot.waitUntil(lambda: not desk.engine.orchestrator.active_plan_ids)
-    assert desk.context.plans == []
+    assert desk.context.plans == [earlier]
     assert not desk.window.practice.stop_button.isEnabled()
 
 

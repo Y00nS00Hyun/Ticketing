@@ -9,10 +9,10 @@ import secrets
 import socket
 import struct
 import time
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 
 from ticket_assistant.models import KST
 
@@ -26,6 +26,18 @@ class Clock(Protocol):
     def now(self) -> dt.datetime: ...
 
     async def sleep(self, seconds: float) -> None: ...
+
+
+async def nap(clock: Clock, seconds: float, interrupt: Coroutine[Any, Any, object]) -> bool:
+    """정한 시간만큼 기다린다. interrupt가 먼저 끝나면 곧바로 깨어나 False."""
+    sleeper = asyncio.ensure_future(clock.sleep(seconds))
+    waiter = asyncio.ensure_future(interrupt)
+    try:
+        await asyncio.wait({sleeper, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        return not waiter.done()
+    finally:
+        sleeper.cancel()
+        waiter.cancel()
 
 
 class SystemClock:

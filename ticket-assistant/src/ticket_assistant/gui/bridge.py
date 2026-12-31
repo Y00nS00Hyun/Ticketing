@@ -203,7 +203,7 @@ class EngineBridge(QObject):
     # 설정과 시각 ---------------------------------------------------------------
 
     def apply_settings(self, settings: AppSettings) -> None:
-        self._engine.apply_settings(settings)
+        self._watch(self._engine.apply_settings(settings))
 
     def check_time(self, on_result: Callable[[TimeSyncStatus], None]) -> None:
         self._watch(self._engine.submit(self._engine.check_time()), on_result)

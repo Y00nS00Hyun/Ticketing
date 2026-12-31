@@ -8,11 +8,16 @@ import pytest
 from tests.support import NOON, FakeBrowser, FakeClock, Recorder, make_plan, until
 from ticket_assistant.adapters import default_registry
 from ticket_assistant.browser.manager import NavigationResult
-from ticket_assistant.core.errors import BrowserUnavailableError, NavigationFailedError
+from ticket_assistant.core.errors import (
+    BrowserUnavailableError,
+    NavigationFailedError,
+    NavigationInterruptedError,
+)
 from ticket_assistant.core.events import (
     AlertKind,
     AlertRaised,
     EventBus,
+    GuidanceChanged,
     StateChanged,
 )
 from ticket_assistant.core.session import (
@@ -86,9 +91,9 @@ async def test_page_opens_at_the_opening_time_not_before():
     opened_at = {}
     original = browser.open
 
-    async def spy(plan_id, url):
+    async def spy(plan_id, url, **options):
         opened_at[url] = clock.now()
-        return await original(plan_id, url)
+        return await original(plan_id, url, **options)
 
     browser.open = spy
     await finish(session, (State.USER_SELECTION, UserCommand.MARK_COMPLETED))
@@ -184,6 +189,65 @@ async def test_server_requested_delay_is_respected_within_a_limit():
     assert clock.now() == NOON + dt.timedelta(seconds=20 + 30)
 
 
+async def test_slow_answer_is_waited_for_instead_of_asking_again():
+    """기다리던 요청을 끊고 다시 보내면, 늘 그만큼 걸리는 서버의 페이지는 끝내 열리지 않는다."""
+    browser = FakeBrowser()
+    browser.answer_times[MELON["reservation_url"]] = 90
+    session, _, _, recorder = make_session(browser)
+    entry = await finish(session, (State.USER_SELECTION, UserCommand.MARK_COMPLETED))
+    assert entry.final_state == "COMPLETED"
+    assert browser.opened.count(MELON["reservation_url"]) == 1
+    assert any("응답을 기다리는" in event.message for event in recorder.of(GuidanceChanged))
+
+
+async def test_slow_login_page_does_not_delay_the_opening():
+    browser = FakeBrowser()
+    answer = browser.open
+
+    async def open_slowly(plan_id, url, **options):
+        if url != MELON["reservation_url"]:
+            await asyncio.sleep(10)
+        return await answer(plan_id, url, **options)
+
+    browser.open = open_slowly
+    session, _, _, _ = make_session(browser, starts_before=0.3)
+    entry = await finish(session, (State.USER_SELECTION, UserCommand.MARK_COMPLETED))
+    assert entry.final_state == "COMPLETED"
+    assert browser.opened == [MELON["reservation_url"]]
+
+
+async def test_page_is_not_opened_over_one_the_user_got_into():
+    """앱이 다시 열기를 기다리는 사이에 사용자가 들어갔으면, 또 열어 대기열에서 밀어내지 않는다."""
+    browser = FakeBrowser(200, 503)
+    browser.tab_taken.set()
+    session, _, _, _ = make_session(browser)
+    await finish(session, (State.USER_SELECTION, UserCommand.MARK_COMPLETED))
+    assert browser.opened.count(MELON["reservation_url"]) == 1
+
+
+async def test_reload_during_the_opening_opens_again_soon():
+    browser = FakeBrowser(200, NavigationInterruptedError("끊김"))
+    session, _, clock, _ = make_session(browser)
+    await finish(session, (State.USER_SELECTION, UserCommand.MARK_COMPLETED))
+    assert browser.opened.count(MELON["reservation_url"]) == 2
+    assert clock.now() == NOON + dt.timedelta(seconds=1)
+
+
+async def test_constant_reloading_hands_the_tab_over_instead_of_failing():
+    browser = FakeBrowser(200, *[NavigationInterruptedError("끊김")] * 3)
+    session, _, _, recorder = make_session(browser)
+    running = asyncio.create_task(session.run())
+    await until(lambda: session.opened)
+    assert browser.opened.count(MELON["reservation_url"]) == 3
+    assert session.state is State.WAITING_FOR_OPEN, "열리지 않았는데 열었다고 적었다"
+    assert "아직 열리지 않았습니다" in recorder.of(AlertRaised)[-1].title
+    assert "'페이지 다시 열기'" in recorder.of(GuidanceChanged)[-1].message
+    session.send(UserCommand.REOPEN_PAGE)
+    await until(lambda: session.state is State.USER_SELECTION)
+    session.stop("시험 끝")
+    await running
+
+
 async def test_wrong_host_is_refused_before_opening_anything():
     session, browser, _, _ = make_session(reservation_url="https://ticket.melon.com.evil.com/")
     entry = await finish(session)
@@ -215,7 +279,7 @@ async def test_stop_interrupts_a_hanging_page_load():
     browser = FakeBrowser()
     never = asyncio.Event()
 
-    async def hang(plan_id, url):
+    async def hang(plan_id, url, **_):
         browser.opened.append(url)
         await never.wait()
 

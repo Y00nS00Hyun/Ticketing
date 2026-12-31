@@ -7,7 +7,7 @@ import datetime as dt
 import math
 from collections.abc import Callable, Iterable
 
-from ticket_assistant.services.clock import Clock
+from ticket_assistant.services.clock import Clock, nap
 
 MAX_NAP_SECONDS = 1.0
 
@@ -65,20 +65,11 @@ class OpeningTimer:
                 return True
             # 남은 시간의 초가 바뀌는 순간에 맞춰 깨어나 알림이 늦지 않게 한다.
             to_next_second = remaining - math.floor(remaining) or MAX_NAP_SECONDS
-            nap = min(left, to_next_second, MAX_NAP_SECONDS)
+            seconds = min(left, to_next_second, MAX_NAP_SECONDS)
             if interrupt is None:
-                await self._clock.sleep(nap)
+                await self._clock.sleep(seconds)
             else:
-                await self._nap(nap, interrupt)
-
-    async def _nap(self, seconds: float, interrupt: asyncio.Event) -> None:
-        sleeper = asyncio.ensure_future(self._clock.sleep(seconds))
-        waiter = asyncio.ensure_future(interrupt.wait())
-        try:
-            await asyncio.wait({sleeper, waiter}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            sleeper.cancel()
-            waiter.cancel()
+                await nap(self._clock, seconds, interrupt.wait())
 
     def _fire_due_alerts(self, remaining: float) -> None:
         due = [lead for lead in self._pending if remaining <= lead]

@@ -192,6 +192,7 @@ class SchedulePage(Page):
     def _start(self) -> None:
         if plan := self._chosen():
             self._context.start(plan)
+            self._context.chosen.emit(plan.id)
 
     def _stop(self) -> None:
         if plan := self._chosen():

@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from ticket_assistant.config.paths import AppPaths
 from ticket_assistant.config.settings import AppSettings
 from ticket_assistant.core.events import (
+    BrowserStatusChanged,
     Event,
     GuidanceChanged,
     ObservationChanged,
@@ -17,6 +18,7 @@ from ticket_assistant.core.events import (
     SessionFinished,
     SlotsUpdated,
     StateChanged,
+    TabInfo,
     WatchChanged,
 )
 from ticket_assistant.core.session import UserCommand, available_commands
@@ -79,6 +81,8 @@ class AppContext(QObject):
     notice = Signal(str, str)
     """(info·attention·danger, 글)"""
     go_to = Signal(str)
+    chosen = Signal(str)
+    """대시보드에서 보여 줄 예약의 id"""
     edit_plan = Signal(object)
     """고칠 예약. None이면 새 예약"""
 
@@ -95,6 +99,8 @@ class AppContext(QObject):
         self.bridge.happened.connect(self._on_event)
         self.bridge.failed.connect(lambda message: self.notice.emit("danger", message))
         self.plans: list[ReservationPlan] = repository.plans()
+        self.pages: tuple[TabInfo, ...] = ()
+        """앱의 브라우저에 떠 있는 페이지. 빈 탭은 뺀다."""
         self.seat_target = ""
         """좌석 선호를 볼 예약의 id. 비어 있으면 기본값."""
         self._live: dict[str, LiveStatus] = {}
@@ -227,6 +233,8 @@ class AppContext(QObject):
     # 엔진의 사건 ---------------------------------------------------------------
 
     def _on_event(self, event: Event, flags: SessionFlags | None) -> None:
+        if isinstance(event, BrowserStatusChanged):
+            self.pages = tuple(tab for tab in event.tabs if tab.url != "about:blank")
         if isinstance(event, WatchChanged) and not self._watch_timer.isActive():
             self._watch_timer.start()
         plan_id = getattr(event, "plan_id", "")
