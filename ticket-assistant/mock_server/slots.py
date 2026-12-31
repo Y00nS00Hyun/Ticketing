@@ -13,7 +13,6 @@ from mock_server.pages import POLL_OPEN, esc, page, script
 from mock_server.web import Request, Response, as_json, redirect
 
 BASE_DATE = dt.date(2027, 1, 27)
-DAYS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +51,7 @@ class SlotApp(ReservationApp):
     @property
     def dates(self) -> list[dt.date]:
         first = self.scenario.first_date or BASE_DATE
-        return [first + dt.timedelta(days=n) for n in range(DAYS)]
+        return [first + dt.timedelta(days=n) for n in range(self.scenario.days)]
 
     @staticmethod
     def key(product: str, date: dt.date | str, time: str) -> str:

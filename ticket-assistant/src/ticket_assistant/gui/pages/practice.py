@@ -30,6 +30,8 @@ WATCH = "watch"
 WATCH_PROVIDER = "mock_escape"
 WATCH_INTERVAL = 3
 """연습에서는 오래 기다리지 않게 자주 묻는다(초). 이 PC 안의 사이트라서 괜찮다."""
+WATCH_DAYS = 31
+"""한 항목에 넣을 수 있는 날을 모두 받는다. 받지 않는 날을 넣으면 조회가 실패했다고 알린다."""
 _SEAT_MAPS = (("버튼", "dom"), ("벡터 그림", "svg"), ("그림 한 장", "canvas"))
 
 
@@ -66,6 +68,7 @@ def open_watch_site(day: dt.date, cancel_every: float) -> Any:
     scenario = Scenario(
         require_login=False,
         first_date=day,
+        days=WATCH_DAYS,
         sold_out_from=dt.time(17, 30),
         cancel_every=cancel_every,
     )

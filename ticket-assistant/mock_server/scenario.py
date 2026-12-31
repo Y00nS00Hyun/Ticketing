@@ -46,6 +46,8 @@ class Scenario:
     """좌석을 확정할 때 사이트가 확인창을 띄우는지."""
     first_date: dt.date | None = None
     """회차를 고르는 사이트가 예약을 받는 첫 날짜."""
+    days: int = 3
+    """첫 날짜부터 며칠을 받는지."""
     sold_out_from: dt.time | None = None
     """이 시각부터의 회차를 다른 사용자들이 이미 예약해 두었다."""
     cancel_every: float = 0.0
