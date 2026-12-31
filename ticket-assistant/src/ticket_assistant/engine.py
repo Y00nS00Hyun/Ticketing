@@ -6,6 +6,7 @@ GUI 스레드는 이 클래스의 함수로만 엔진에 일을 맡긴다.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 import threading
 import webbrowser
@@ -28,9 +29,14 @@ from ticket_assistant.services.clock import (
     TimeSyncService,
     TimeSyncStatus,
 )
+from ticket_assistant.services.power import keep_awake
 from ticket_assistant.services.repository import Repository
 
 logger = logging.getLogger(__name__)
+
+AWAKE_AROUND = dt.timedelta(hours=12)
+"""진행 중인 예약의 오픈 시각 앞뒤로 이만큼은 PC가 저절로 절전에 들어가지 않게 한다."""
+AWAKE_CHECK_SECONDS = 10.0
 
 
 class Engine:
@@ -103,9 +109,18 @@ class Engine:
         )
         self._ready.set_result(None)
         await self._forget_login()
+        staying_awake = asyncio.ensure_future(self._stay_awake())
         await self._stop.wait()
+        staying_awake.cancel()
         await self.orchestrator.shutdown()
         await self._forget_login()
+
+    async def _stay_awake(self) -> None:
+        """기다리는 예약을 PC가 자느라 놓치지 않게 한다. 며칠 뒤에 열리는 예약이면 그냥 자게 둔다."""
+        while True:
+            now = self.clock.now()
+            keep_awake(any(abs(o - now) < AWAKE_AROUND for o in self.orchestrator.openings))
+            await asyncio.sleep(AWAKE_CHECK_SECONDS)
 
     async def _forget_login(self) -> None:
         """로그인을 남기지 않는 설정이면 전에 남긴 것도 지운다. 브라우저가 닫혀 있을 때만 지워진다."""

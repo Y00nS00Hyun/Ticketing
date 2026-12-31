@@ -1,6 +1,7 @@
 """엔진 스레드의 시작과 종료. 실제 Playwright 드라이버와 Chromium을 쓴다."""
 
 import asyncio
+import datetime as dt
 import time
 
 import pytest
@@ -137,6 +138,27 @@ def test_login_in_use_is_erased_after_the_browser_closes(tmp_path, cookies, by):
             engine.submit(kill_browser(engine.browser)).result(60)
             engine.submit(until(lambda: not paths.browser_profile.exists(), SLOW_EXIT)).result()
         assert not paths.browser_profile.exists()
+    finally:
+        engine.stop()
+
+
+@pytest.mark.parametrize(("hours", "wanted"), [(1, True), (30, False)])
+def test_pc_stays_awake_only_near_an_opening(tmp_path, monkeypatch, hours, wanted):
+    """쓰지 않는 PC는 저절로 절전에 들어간다. 기다리던 예약을 놓치면 안 되지만, 며칠씩 켜 두지도 않는다."""
+    asked = []
+    monkeypatch.setattr("ticket_assistant.engine.keep_awake", asked.append)
+    monkeypatch.setattr("ticket_assistant.engine.AWAKE_CHECK_SECONDS", 0.02)
+    paths = AppPaths(tmp_path).ensure()
+    engine = Engine(paths, Repository(paths.database), AppSettings(), headless=True)
+    engine.start()
+    try:
+        opening = engine.clock.now() + dt.timedelta(hours=hours)
+        engine.call(engine.orchestrator.start, make_plan(opening_datetime=opening)).result(5)
+        seen = len(asked)
+        engine.submit(until(lambda: len(asked) > seen + 2)).result(20)
+        assert asked[-1] is wanted
+        engine.call(engine.orchestrator.emergency_stop).result(5)
+        engine.submit(until(lambda: not asked[-1])).result(20)
     finally:
         engine.stop()
 
